@@ -142,7 +142,7 @@ namespace psprecomp::project_detail
 			   "HYDRATE_FLAGS ?=\n"
 			   "JOBS ?= 8\n"
 			   "CXX ?= clang++\n"
-			   "OBJCXX ?= clang++\n"
+			   "OBJCXX ?= xcrun clang++\n"
 			   "PSP_RECOMPILE_MODE := "
 			<< psp_recompile_mode
 			<< "\n"
@@ -271,7 +271,7 @@ namespace psprecomp::project_detail
 			<< "</string>\\n  <key>CFBundleIdentifier</key>\\n  <string>dev.psprecomp."
 			<< config.project_name
 			<< "</string>\\n  <key>CFBundleName</key>\\n  <string>"
-			<< toml_string(config.display_name)
+			<< config.project_name
 			<< "</string>\\n  <key>CFBundlePackageType</key>\\n  <string>APPL</string>\\n</dict>\\n</plist>\\n' > $(MACOS_APP_DIR)/Contents/Info.plist\n"
 			   "\t@echo \"Built $(MACOS_APP_DIR)\"\n\n"
 			   "$(MACOS_OBJ_DIR)/%.o: %.cpp\n"

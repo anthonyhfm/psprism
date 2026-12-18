@@ -1,5 +1,6 @@
 #include "decrypt.hpp"
 #include "iso.hpp"
+#include "../refract/src/stubs/io/disc_index.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -151,6 +152,23 @@ int main() {
   const auto metadata = psprecomp::read_psp_disc_metadata(iso);
   CHECK(metadata.title == "Wizard Fixture");
   CHECK(metadata.disc_id == "TEST00001");
+
+  const auto index_path = temporary / "disc-index.tsv";
+  {
+    std::ofstream out(index_path);
+    for (const auto& entry : iso.entries())
+      out << entry.extent << " " << entry.size << " " << entry.directory
+          << '\t' << entry.path.generic_string() << '\n';
+  }
+  io_state::DiscIndex index;
+  const auto root = temporary / "virtual";
+  index.load(root, index_path);
+  const auto* view = index.find(root / "psp_game/SYSDIR/eboot.bin");
+  CHECK(view && view->view.size == 8U);
+  CHECK(view->view.base == executable->extent * sector_size);
+  CHECK(index.children(root / "PSP_GAME").size() == 2U);
+  CHECK(!index.find(root / "unknown"));
+  CHECK(io_state::readable_size(view->view, view->view.base + 6U, 8U) == 2U);
 
   iso.extract_all(temporary / "disc");
   CHECK(std::filesystem::file_size(temporary /

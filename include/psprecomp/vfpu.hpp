@@ -105,6 +105,29 @@ inline constexpr bool vfpu_opcode_supported(std::uint32_t instruction) {
     return false;
 }
 
+inline constexpr std::array<float, 20> vfpu_constants = {
+    0.0F,
+    std::numeric_limits<float>::max(),
+    1.4142135623730951F,
+    0.7071067811865476F,
+    1.1283791670955126F,
+    0.6366197723675813F,
+    0.3183098861837907F,
+    0.7853981633974483F,
+    1.5707963267948966F,
+    3.1415926535897932F,
+    2.7182818284590452F,
+    1.4426950408889634F,
+    0.4342944819032518F,
+    0.6931471805599453F,
+    2.302585092994046F,
+    6.2831853071795865F,
+    0.5235987755982989F,
+    0.3010299956639812F,
+    3.3219280948873623F,
+    0.8660254037844386F,
+};
+
 inline int vfpu_size(std::uint32_t instruction) {
     return static_cast<int>(((instruction >> 7U) & 1U) +
                             ((instruction >> 14U) & 2U) + 1U);
@@ -619,10 +642,11 @@ inline void execute_vfpu(State& state, std::uint32_t instruction,
             state.vfpu_ctrl[3] = (state.vfpu_ctrl[3] & ~affected) | (cc & affected);
             vfpu_eat_prefixes(state);
             return;
-        }
-        for (int i = 0; i < size; ++i) {
-            result[i] = type == 2 ? std::min(source[i], target[i])
-                                  : std::max(source[i], target[i]);
+        } else {
+            for (int i = 0; i < size; ++i) {
+                result[i] = type == 2 ? std::min(source[i], target[i])
+                                      : std::max(source[i], target[i]);
+            }
         }
     } else if (op == 0x34) {
         const auto group = (instruction >> 21U) & 31U;
@@ -643,30 +667,8 @@ inline void execute_vfpu(State& state, std::uint32_t instruction,
             return;
         }
         if (group == 3 && type <= 19) {
-            constexpr std::array<float, 20> constants = {
-                0.0F,
-                std::numeric_limits<float>::max(),
-                1.4142135623730951F,
-                0.7071067811865476F,
-                1.1283791670955126F,
-                0.6366197723675813F,
-                0.3183098861837907F,
-                0.7853981633974483F,
-                1.5707963267948966F,
-                3.1415926535897932F,
-                2.7182818284590452F,
-                1.4426950408889634F,
-                0.4342944819032518F,
-                0.6931471805599453F,
-                2.302585092994046F,
-                6.2831853071795865F,
-                0.5235987755982989F,
-                0.3010299956639812F,
-                3.3219280948873623F,
-                0.8660254037844386F,
-            };
             for (int i = 0; i < size; ++i) {
-                result[i] = constants[type];
+                result[i] = vfpu_constants[type];
             }
         } else if (group == 2 && type == 10) {
             for (int i = 0; i < size; ++i) {

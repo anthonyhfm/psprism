@@ -62,6 +62,7 @@ enum class StopReason : std::uint8_t {
     memory_fault,
     syscall,
     breakpoint,
+    code_write,
 };
 
 struct CpuProfileCounters {
@@ -116,6 +117,8 @@ struct State {
     bool cpu_profile_enabled{cpu_profiling_compiled};
     std::uint32_t dispatch_route_hint{0xffffffffU};
     CpuProfileCounters cpu_profile{};
+    // Native LL/SC uses the mapped word pointer so cached aliases agree.
+    std::uint8_t* reservation{};
 };
 
 inline void note_cpu_dispatch(State& state) {

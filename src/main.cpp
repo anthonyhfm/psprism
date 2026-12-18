@@ -1,3 +1,6 @@
+#ifdef PSPRISM_RUNTIME
+#include "allegrex/ir.hpp"
+#endif
 #include "elf.hpp"
 #include "emitter.hpp"
 #include "iso_patch.hpp"
@@ -22,6 +25,12 @@ namespace {
 void usage(const char *program) {
   std::cout
       << "PSPRecomp - PSP static recompilation toolkit\n\n"
+#ifdef PSPRISM_RUNTIME
+         "Native preview (macOS arm64):\n"
+         "  compile input -o game.app [--emit-asm dir [--dsym file]] [--emit-map file] [--report file] [--code-map file]\n"
+         "  compile input --backend cpp -o game.cpp\n"
+         "  analyze|verify|benchmark input [--report file]\n\n"
+#endif
          "Beginner-friendly project export:\n"
          "  "
       << program
@@ -481,6 +490,11 @@ int main(int argc, char **argv) {
     if (argc == 1) {
       return run_init({});
     }
+#ifdef PSPRISM_RUNTIME
+    const std::string_view mode = argv[1];
+    if (mode == "compile" || mode == "verify" || mode == "analyze" || mode == "benchmark")
+      return psprecomp::arm64::command(argc, argv);
+#endif
     if (std::string_view(argv[1]) == "init") {
       return run_init(parse_init_arguments(argc, argv, 2));
     }

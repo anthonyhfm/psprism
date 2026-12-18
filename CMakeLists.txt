@@ -47,6 +47,50 @@ add_executable(psprism
     src/project/export.cpp
     src/project/hydrate.cpp
 )
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    add_library(refract_native STATIC refract/startup/native.cpp)
+    enable_language(OBJCXX)
+    target_sources(refract_native PRIVATE
+        refract/src/host/macos_frontend.mm
+        refract/startup/services.cpp
+        refract/src/runtime.cpp
+        refract/src/utility_data.cpp
+        refract/src/host/audio_engine.cpp
+        refract/src/host/common.cpp
+        refract/src/host/macos.cpp
+        refract/src/stubs/mpeg/media_engine.cpp
+        refract/third_party/at3_standalone/compat.cpp
+        refract/third_party/at3_standalone/atrac3plusdsp.cpp
+        refract/third_party/at3_standalone/atrac.cpp
+        refract/third_party/at3_standalone/atrac3plus.cpp
+        refract/third_party/at3_standalone/fft.cpp
+        refract/third_party/at3_standalone/atrac3.cpp
+        refract/third_party/at3_standalone/mem.cpp
+        refract/third_party/at3_standalone/atrac3plusdec.cpp
+        refract/third_party/at3_standalone/get_bits.cpp)
+    target_compile_options(refract_native PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc;-std=c++20>)
+    target_include_directories(refract_native PRIVATE include refract/include refract/src refract/third_party/at3_standalone)
+    target_include_directories(psprism PRIVATE refract/include)
+    target_compile_options(refract_native PRIVATE -Oz -flto)
+    if(REFRACT_USE_FFMPEG)
+        target_compile_definitions(refract_native PRIVATE REFRACT_HAS_FFMPEG=1)
+        target_include_directories(refract_native PRIVATE ${REFRACT_FFMPEG_INCLUDE_DIR})
+        target_compile_definitions(psprism PRIVATE
+            PSPRISM_AVCODEC="${REFRACT_AVCODEC_LIBRARY}"
+            PSPRISM_AVUTIL="${REFRACT_AVUTIL_LIBRARY}"
+            PSPRISM_SWSCALE="${REFRACT_SWSCALE_LIBRARY}")
+    endif()
+    target_sources(psprism PRIVATE
+        src/allegrex/program.cpp
+        src/arm64/emitter.cpp
+        src/arm64/integer.cpp
+        src/arm64/memory.cpp
+        src/arm64/floating.cpp
+        src/arm64/vfpu.cpp
+        src/macos/toolchain.cpp)
+    target_compile_definitions(psprism PRIVATE PSPRISM_RUNTIME="$<TARGET_FILE:refract_native>")
+    add_dependencies(psprism refract_native)
+endif()
 execute_process(
     COMMAND git rev-parse --short=12 HEAD
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -239,6 +283,13 @@ if(BUILD_TESTING)
     find_program(PSP_LD psp-ld HINTS "$ENV{PSPDEV}/bin")
     find_program(PSP_GXX psp-g++ HINTS "$ENV{PSPDEV}/bin")
     if(PSP_GCC AND PSP_LD AND PSP_GXX)
+        if(TARGET refract_native)
+            add_test(NAME native_arm64 COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/native.sh
+                $<TARGET_FILE:psprism> ${PSP_GCC} ${PSP_LD} ${CMAKE_CURRENT_SOURCE_DIR})
+            add_test(NAME native_vector COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_vector.sh
+                $<TARGET_FILE:psprism> ${PSP_GCC} ${PSP_LD} ${CMAKE_CURRENT_SOURCE_DIR})
+            set_tests_properties(native_arm64 native_vector PROPERTIES TIMEOUT 60)
+        endif()
         add_test(
             NAME psp_cpp_psp_roundtrip
             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/roundtrip.sh
@@ -249,6 +300,9 @@ if(BUILD_TESTING)
                     ${CMAKE_CXX_COMPILER}
                     ${CMAKE_CURRENT_SOURCE_DIR}
         )
+        if(TARGET refract_native)
+            set_tests_properties(native_vector psp_cpp_psp_roundtrip PROPERTIES RESOURCE_LOCK ppsspp)
+        endif()
     endif()
 
     add_executable(hash_tests tests/hash_tests.cpp src/hash.cpp)

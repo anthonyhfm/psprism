@@ -5,6 +5,11 @@ void sceIoGetstat(Implementation& implementation, psprecomp::State& state) {
   if (path == nullptr || output == nullptr)
     return;
   const auto resolved = implementation.resolve_path(path);
+  if (const auto* item = implementation.disc_index.find(resolved)) {
+    item->stat(output);
+    state.gpr[2] = 0;
+    return;
+  }
   std::error_code error;
   const auto status = std::filesystem::status(resolved, error);
   if (error || !std::filesystem::exists(status)) {

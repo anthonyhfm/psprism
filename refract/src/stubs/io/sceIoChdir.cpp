@@ -4,7 +4,8 @@ void sceIoChdir(Implementation& implementation, psprecomp::State& state) {
   if (path == nullptr)
     return;
   const auto resolved = implementation.resolve_path(path);
-  if (!std::filesystem::is_directory(resolved)) {
+  const auto* item = implementation.disc_index.find(resolved);
+  if (!(item && item->directory) && !std::filesystem::is_directory(resolved)) {
     state.gpr[2] = io_error;
   } else {
     std::lock_guard lock(implementation.io_mutex);

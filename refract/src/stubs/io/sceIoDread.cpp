@@ -5,7 +5,7 @@ void sceIoDread(Implementation& implementation, psprecomp::State& state) {
       implementation.directories.find(static_cast<int>(state.gpr[4]));
   if (found == implementation.directories.end())
     return;
-  if (found->second.next >= found->second.entries.size()) {
+  if (found->second.next >= found->second.entries.size() + found->second.indexed.size()) {
     state.gpr[2] = 0;
     return;
   }
@@ -14,6 +14,14 @@ void sceIoDread(Implementation& implementation, psprecomp::State& state) {
   if (output == nullptr)
     return;
   std::memset(output, 0, dirent_size);
+  if (!found->second.indexed.empty()) {
+    const auto& item = found->second.indexed[found->second.next++];
+    item.stat(output);
+    const auto name = item.path.filename().string();
+    std::memcpy(output + 88U, name.c_str(), std::min<std::size_t>(name.size(), 255U));
+    state.gpr[2] = 1;
+    return;
+  }
   const auto& entry = found->second.entries[found->second.next++];
   const auto filename = entry.path().filename().string();
   const auto mode = entry.is_directory() ? 0x11ffU : 0x21ffU;

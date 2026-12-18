@@ -2,7 +2,7 @@
 # Pure Makefile build system
 
 CXX ?= c++
-OBJCXX ?= clang++
+OBJCXX ?= $(if $(filter Darwin,$(UNAME_S)),xcrun clang++,clang++)
 BUILD_DIR ?= build
 BIN_DIR ?= $(BUILD_DIR)/bin
 OBJ_DIR ?= $(BUILD_DIR)/obj
@@ -60,6 +60,12 @@ PSPRISM_SRCS := \
     src/project/export.cpp \
     src/project/hydrate.cpp
 
+ifeq ($(UNAME_S)-$(shell uname -m),Darwin-arm64)
+PSPRISM_SRCS += src/allegrex/program.cpp src/arm64/emitter.cpp src/arm64/integer.cpp src/arm64/memory.cpp src/arm64/floating.cpp src/arm64/vfpu.cpp src/macos/toolchain.cpp
+NATIVE_RUNTIME := $(abspath $(BUILD_DIR)/librefract_native.a)
+$(OBJ_DIR)/src/%.o: COMMON_FLAGS += -Irefract/include -DPSPRISM_RUNTIME=\"$(NATIVE_RUNTIME)\"
+endif
+
 PSPRISM_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(PSPRISM_SRCS))
 
 # ATRAC3 decoder sources
@@ -104,16 +110,18 @@ BENCHMARK_RUNNER := $(BIN_DIR)/cpu_benchmarks
 
 all: $(TARGET_PSPRISM)
 
+-include $(PSPRISM_OBJS:.o=.d)
+
 psprism: $(TARGET_PSPRISM)
 
-$(TARGET_PSPRISM): $(PSPRISM_OBJS) | $(BIN_DIR)
+$(TARGET_PSPRISM): $(PSPRISM_OBJS) | $(BIN_DIR) $(NATIVE_RUNTIME)
 	@mkdir -p $(dir $@)
 	$(CXX) $(COMMON_FLAGS) $^ -ldl -o $@
 
 # Object file pattern rules
 $(OBJ_DIR)/src/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(COMMON_FLAGS) -Isrc -Iinclude \
+	$(CXX) $(COMMON_FLAGS) -MMD -MP -Isrc -Iinclude \
 	    -DPSPRECOMP_SOURCE_INCLUDE_DIR=\"$(CURDIR)/include\" \
 	    -DREFRACT_REFRACT_DIR=\"$(CURDIR)/refract\" \
 	    -c $< -o $@
@@ -189,6 +197,10 @@ check: $(TARGET_PSPRISM) $(TEST_RUNNERS)
 	    echo "--- Running PSP Roundtrip Test ---"; \
 	    bash tests/roundtrip.sh $(TARGET_PSPRISM) $(PSP_GCC) $(PSP_LD) $(PSP_GXX) $(CXX) $(CURDIR) $(PPSSPP) || exit 1; \
 	fi
+	@if [ -n "$(NATIVE_RUNTIME)" ] && [ -n "$(PSP_GCC)" ] && [ -n "$(PSP_LD)" ]; then \
+	    sh tests/native.sh "$(TARGET_PSPRISM)" "$(PSP_GCC)" "$(PSP_LD)" "$(CURDIR)" || exit 1; \
+	    sh tests/native_vector.sh "$(TARGET_PSPRISM)" "$(PSP_GCC)" "$(PSP_LD)" "$(CURDIR)" || exit 1; \
+	fi
 	@echo "=== All Tests Passed 100%! ==="
 
 benchmarks: $(BENCHMARK_RUNNER)
@@ -204,3 +216,36 @@ help:
 	@echo "  make test         Build and execute entire test suite"
 	@echo "  make benchmarks   Build and run CPU microbenchmarks"
 	@echo "  make clean        Remove all build output"
+
+ifdef NATIVE_RUNTIME
+ifneq ($(FFMPEG_PREFIX),)
+$(OBJ_DIR)/src/macos/toolchain.o: COMMON_FLAGS += -DPSPRISM_AVCODEC=\"$(FFMPEG_PREFIX)/lib/libavcodec.dylib\" -DPSPRISM_AVUTIL=\"$(FFMPEG_PREFIX)/lib/libavutil.dylib\" -DPSPRISM_SWSCALE=\"$(FFMPEG_PREFIX)/lib/libswscale.dylib\"
+endif
+NATIVE_FLAGS := $(FFMPEG_CFLAGS) -std=c++20 -Oz -flto -Iinclude -Irefract/include -Irefract/src -Irefract/third_party/at3_standalone
+NATIVE_SRCS := refract/startup/native.cpp refract/startup/services.cpp \
+    refract/src/runtime.cpp \
+    refract/src/utility_data.cpp \
+    refract/src/host/audio_engine.cpp \
+    refract/src/host/common.cpp \
+    refract/src/host/macos.cpp \
+    refract/src/stubs/mpeg/media_engine.cpp \
+    refract/third_party/at3_standalone/compat.cpp \
+    refract/third_party/at3_standalone/atrac3plusdsp.cpp \
+    refract/third_party/at3_standalone/atrac.cpp \
+    refract/third_party/at3_standalone/atrac3plus.cpp \
+    refract/third_party/at3_standalone/fft.cpp \
+    refract/third_party/at3_standalone/atrac3.cpp \
+    refract/third_party/at3_standalone/mem.cpp \
+    refract/third_party/at3_standalone/atrac3plusdec.cpp \
+    refract/third_party/at3_standalone/get_bits.cpp
+NATIVE_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/native/%.o,$(NATIVE_SRCS)) $(OBJ_DIR)/native/frontend.o
+$(OBJ_DIR)/native/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	xcrun clang++ $(NATIVE_FLAGS) -MMD -MP -c $< -o $@
+$(OBJ_DIR)/native/frontend.o: refract/src/host/macos_frontend.mm
+	@mkdir -p $(dir $@)
+	xcrun clang++ $(NATIVE_FLAGS) -fobjc-arc -MMD -MP -c $< -o $@
+$(NATIVE_RUNTIME): $(NATIVE_OBJS)
+	xcrun libtool -static -o $@ $^
+-include $(NATIVE_OBJS:.o=.d)
+endif

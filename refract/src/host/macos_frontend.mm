@@ -1225,6 +1225,12 @@ void stop_frontend_event_loop() {
 }
 @end
 
+#if !defined(REFRACT_HAS_DESKTOP_DIALOGS)
+static std::mutex sheet_mutex;
+static std::optional<refract::host::DialogResult> sheet_result;
+static std::atomic<std::uint64_t> sheet_id{};
+static NSAlert* active_sheet;
+#endif
 NSWindow* window;
 MTKView* metal_view;
 PsprismRenderer* renderer;
@@ -1484,6 +1490,9 @@ void initialize_frontend() {
                                         return nil;
                                       }
 #endif
+#if !defined(REFRACT_HAS_DESKTOP_DIALOGS)
+                                      if (sheet_id.load() != 0) return event;
+#endif
                                       const auto handled = update_keyboard_key(
                                           event.keyCode, pressed);
                                       if (handled && pressed &&
@@ -1560,6 +1569,11 @@ void present_frame(const std::uint8_t* pixels, std::uint32_t stride,
                    std::uint32_t width, std::uint32_t height,
                    std::uint32_t format, std::uint32_t address) {
   if (pixels == nullptr || width == 0 || height == 0) return;
+  // Sample guest presentation times only in explicitly requested diagnostics.
+  static const bool trace_frames = std::getenv("REFRACT_TRACE_FRAMES") != nullptr;
+  if (trace_frames)
+    std::fprintf(stderr, "[psprism:present] %llu\n",
+                 static_cast<unsigned long long>(monotonic_microseconds()));
   const auto framebuffer_address = normalized_vram_address(address);
   display_framebuffer_address.store(framebuffer_address);
   auto converted = std::make_shared<std::vector<std::uint8_t>>(
@@ -1707,6 +1721,8 @@ ControllerState controller_state() {
   ControllerState result;
 #if defined(REFRACT_HAS_DESKTOP_DIALOGS)
   if (desktop_dialogs != nullptr && desktop_dialogs->visible()) return result;
+#else
+  if (sheet_id.load() != 0) return result;
 #endif
   result.buttons = keyboard_buttons.load(std::memory_order_relaxed) |
                    keyboard_latched_buttons.load(std::memory_order_relaxed);
@@ -1742,7 +1758,74 @@ void present_dialog(DialogModel model) {
     desktop_dialogs->present(std::move(*shared));
   });
 #else
-  static_cast<void>(model);
+  auto request = std::make_shared<DialogModel>(std::move(model));
+  dispatch_async(dispatch_get_main_queue(), ^{
+    const auto& dialog = *request;
+    auto text = [](const std::string& value) {
+      NSString* result = [NSString stringWithUTF8String:value.c_str()];
+      return result == nil ? @"" : result;
+    };
+    sheet_id.store(dialog.id);
+    keyboard_buttons.store(0);
+    keyboard_latched_buttons.store(0);
+    keyboard_analog_directions.store(0);
+    NSAlert* alert = [[NSAlert alloc] init];
+    active_sheet = alert;
+    alert.messageText = text(dialog.title);
+    alert.informativeText = text(dialog.message + "\n" + dialog.detail);
+    [alert addButtonWithTitle:text(dialog.yes_no ? dialog.yes_label : dialog.accept_label)];
+    if (dialog.yes_no) [alert addButtonWithTitle:text(dialog.no_label)];
+    if (dialog.kind != DialogKind::message || dialog.yes_no)
+      [alert addButtonWithTitle:text(dialog.cancel_label)];
+    if (dialog.yes_no && dialog.default_no) {
+      alert.buttons[0].keyEquivalent = @"";
+      alert.buttons[1].keyEquivalent = @"\r";
+    }
+    NSPopUpButton* slots = nil;
+    NSMutableArray<NSTextField*>* fields = [NSMutableArray array];
+    if (!dialog.items.empty()) {
+      slots = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,320,28) pullsDown:NO];
+      for (const auto& item : dialog.items) {
+        [slots addItemWithTitle:[NSString stringWithFormat:@"%ld. %@ %@",
+            (long)slots.numberOfItems + 1, text(item.title), text(item.subtitle)]];
+      }
+      if (dialog.selected_item < dialog.items.size())
+        [slots selectItemAtIndex:dialog.selected_item];
+      alert.accessoryView = slots;
+    } else if (!dialog.fields.empty()) {
+      NSView* view = [[NSView alloc] initWithFrame:NSMakeRect(0,0,320,32*dialog.fields.size())];
+      for (const auto& field : dialog.fields) {
+        NSTextField* input = [[NSTextField alloc] initWithFrame:
+            NSMakeRect(0, view.frame.size.height - 32*(fields.count+1), 320, 26)];
+        input.placeholderString = text(field.label);
+        input.stringValue = [[NSString alloc] initWithCharacters:
+            reinterpret_cast<const unichar*>(field.text.data()) length:field.text.size()];
+        [view addSubview:input];
+        [fields addObject:input];
+      }
+      alert.accessoryView = view;
+    }
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+      if (sheet_id.load() != request->id) return;
+      DialogResult result;
+      result.id = request->id;
+      result.affirmative = response == NSAlertFirstButtonReturn;
+      result.cancelled = !result.affirmative &&
+          !(request->yes_no && response == NSAlertSecondButtonReturn);
+      if (slots != nil) result.selected_item = slots.indexOfSelectedItem;
+      for (NSTextField* input in fields) {
+        auto limit = request->fields[result.field_text.size()].limit;
+        NSString* value = input.stringValue;
+        std::u16string field(limit ? std::min<size_t>(limit, value.length) : value.length, 0);
+        [value getCharacters:reinterpret_cast<unichar*>(field.data()) range:NSMakeRange(0,field.size())];
+        result.field_text.push_back(std::move(field));
+      }
+      active_sheet = nil;
+      sheet_id.store(0);
+      std::lock_guard lock(sheet_mutex);
+      sheet_result = std::move(result);
+    }];
+  });
 #endif
 }
 
@@ -1751,8 +1834,11 @@ std::optional<DialogResult> poll_dialog_result(std::uint64_t id) {
   return desktop_dialogs != nullptr ? desktop_dialogs->take_result(id)
                                     : std::nullopt;
 #else
-  static_cast<void>(id);
-  return std::nullopt;
+  std::lock_guard lock(sheet_mutex);
+  if (!sheet_result || sheet_result->id != id) return std::nullopt;
+  auto result = std::move(sheet_result);
+  sheet_result.reset();
+  return result;
 #endif
 }
 
@@ -1763,7 +1849,12 @@ void dismiss_dialog(std::uint64_t id) {
     desktop_dialogs->dismiss(id);
   });
 #else
-  static_cast<void>(id);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (sheet_id.load() != id) return;
+    sheet_id.store(0);
+    [window endSheet:active_sheet.window];
+    active_sheet = nil;
+  });
 #endif
 }
 
@@ -1771,7 +1862,7 @@ bool dialog_visible() {
 #if defined(REFRACT_HAS_DESKTOP_DIALOGS)
   return desktop_dialogs != nullptr && desktop_dialogs->visible();
 #else
-  return false;
+  return sheet_id.load() != 0;
 #endif
 }
 

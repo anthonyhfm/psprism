@@ -12,7 +12,9 @@ void sceKernelLoadModule(Implementation& implementation, psprecomp::State& state
                  path, state.gpr[5], state.gpr[6]);
   }
   std::error_code error;
-  if (!std::filesystem::is_regular_file(resolved, error)) {
+  const auto* indexed = implementation.disc_index.find(resolved);
+  if (indexed ? indexed->directory
+              : !std::filesystem::is_regular_file(resolved, error)) {
     state.gpr[2] = io_error;
     return;
   }

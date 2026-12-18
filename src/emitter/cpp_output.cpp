@@ -41,7 +41,8 @@ void emit_cpp(const ElfImage& image, const std::filesystem::path& output,
             const auto instruction = word_at(section, offset);
             cases << "        case " << hex(pc) << ": " << pc_label(pc)
                   << ": // " << hex(instruction) << "\n            "
-                  << emit_instruction(pc, instruction, relocated.contains(pc))
+                  << emit_instruction(pc, instruction, relocated.contains(pc),
+                                      image.preferred_base)
                   << "\n            break;\n";
         }
     }

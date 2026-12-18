@@ -11,6 +11,7 @@
 #include "../third_party/at3_standalone/at3_decoders.h"
 #include "stubs/io/devctl_state.hpp"
 #include "stubs/io/io_state.hpp"
+#include "stubs/io/disc_index.hpp"
 #include "stubs/kernel/mailbox_state.hpp"
 #include "stubs/mpeg/mpeg_state.hpp"
 #include "utility_data.hpp"
@@ -619,6 +620,7 @@ struct Runtime::Implementation {
   };
 
   struct Directory {
+    std::vector<io_state::DiscEntry> indexed;
     std::vector<std::filesystem::directory_entry> entries;
     std::size_t next{};
   };
@@ -677,6 +679,7 @@ struct Runtime::Implementation {
   std::unordered_map<int, std::int64_t> async_results;
   std::unordered_map<int, Directory> directories;
   std::filesystem::path current_directory;
+  io_state::DiscIndex disc_index;
   std::filesystem::path disc_image;
   std::unordered_map<std::string, std::uint32_t> disc_sectors;
   mutable std::mutex io_mutex;
@@ -950,6 +953,7 @@ void execute_guest(Implementation& implementation, psprecomp::State& state) {
         state.stop_reason = psprecomp::StopReason::returned;
         return;
       }
+      state.reservation = nullptr;
       implementation.configuration.guest_executor(state);
     }
     if (state.stop_reason != psprecomp::StopReason::step_limit)
@@ -997,6 +1001,7 @@ bool dispatch_guest_callback(Implementation& implementation,
   }
   if (stack == 0U)
     return false;
+  state.reservation = nullptr;
   auto callback_state = state;
   callback_state.pc = entry;
   const auto guest_gp = gp_override.value_or(callback_state.gpr[28]);
@@ -1013,6 +1018,7 @@ bool dispatch_guest_callback(Implementation& implementation,
   callback_state.fault_instruction = 0U;
   callback_state.fault_pc = 0U;
   do {
+    callback_state.reservation = nullptr;
     implementation.configuration.guest_executor(callback_state);
     if (callback_state.stop_reason == psprecomp::StopReason::step_limit) {
       callback_state.stop_reason = psprecomp::StopReason::running;
@@ -1312,6 +1318,8 @@ void Runtime::configure(std::uint8_t* memory, std::size_t size,
         "disc.iso";
   }
   {
+    implementation_->disc_index.load(implementation_->configuration.disc_root,
+        implementation_->disc_image.parent_path() / "disc-index.tsv");
     std::ifstream sectors(implementation_->disc_image.parent_path() /
                           "disc-sectors.tsv");
     std::string line;
