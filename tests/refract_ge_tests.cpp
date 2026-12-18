@@ -150,6 +150,27 @@ void execute_command_list(
 }
 
 int ge_component_tests() {
+  {
+    refract::ge::DecodedTextureCache textures;
+    const refract::ge::TextureKey key{};
+    refract::ge::DecodedTexture decoded;
+    decoded.pixels = std::make_shared<std::vector<std::uint8_t>>(4U);
+    std::array<std::uint8_t, 1> texels{5U};
+    std::array<std::uint8_t, 1> palette{17U};
+    textures.insert(key, decoded, texels, palette);
+    const auto* cached = textures.find(key, texels, palette);
+    CHECK(cached && cached->pixels == decoded.pixels);
+    ++texels[0];
+    CHECK(!textures.find(key, texels, palette));
+    --texels[0];
+    ++palette[0];
+    CHECK(!textures.find(key, texels, palette));
+    textures.insert(key, decoded, texels, palette);
+    CHECK(textures.find(key, texels, palette));
+    textures.clear();
+    CHECK(!textures.find(key, texels, palette));
+  }
+
   CHECK(refract::host::normalized_viewport_depth(-1.0F) == 0.0F);
   CHECK(refract::host::normalized_viewport_depth(65535.0F) == 1.0F);
   CHECK(refract::host::normalized_viewport_depth(65535.5F) == 1.0F);

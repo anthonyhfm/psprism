@@ -98,7 +98,7 @@ inline std::shared_ptr<MediaEngine> engine_from_mpeg(std::uint32_t address) {
 inline void update_ringbuffer_usage(Ringbuffer& ringbuffer,
                                     const MediaEngine& engine) {
   const auto used = std::min<std::size_t>(
-      static_cast<std::size_t>(std::max(ringbuffer.packets, 0)),
+      static_cast<std::size_t>(std::max<std::int32_t>(ringbuffer.packets, 0)),
       engine.packets_in_use(ringbuffer_packet_size));
   ringbuffer.packets_available = static_cast<std::int32_t>(used);
 }

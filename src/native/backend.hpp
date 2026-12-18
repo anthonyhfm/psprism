@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <iosfwd>
 #include <map>
 #include <string>
@@ -22,7 +23,8 @@ class Backend {
 public:
   virtual ~Backend() = default;
   virtual Emission emit(const allegrex::Program &program,
-                        std::ostream &assembly) const = 0;
+                        std::ostream &assembly,
+                        const std::filesystem::path &support) const = 0;
   virtual std::string label(std::uint32_t guest_pc) const = 0;
 };
 } // namespace psprecomp::native

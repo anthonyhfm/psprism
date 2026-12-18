@@ -126,11 +126,13 @@ bool Emitter::branch(const Instruction &i) {
 namespace {
 class MachOBackend final : public native::Backend {
 public:
-  native::Emission emit(const Program &p, std::ostream &o) const override;
+  native::Emission emit(const Program &p, std::ostream &o,
+                        const std::filesystem::path &) const override;
   std::string label(U pc) const override { return std::format("Lpc{}", pc); }
 };
 
-native::Emission MachOBackend::emit(const Program &p, std::ostream &o) const {
+native::Emission MachOBackend::emit(const Program &p, std::ostream &o,
+                                     const std::filesystem::path &) const {
   Emitter e{p, o};
   e.boundary(true);
   e.lookup();

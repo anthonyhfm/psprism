@@ -57,6 +57,9 @@ std::vector<DiscoveredFunction> discover_functions(
 std::string emit_instruction(std::uint32_t pc, std::uint32_t instruction,
                              bool relocated = true,
                              std::uint32_t preferred_base = 0);
+std::string emit_instruction(std::uint32_t pc, std::uint32_t instruction,
+                             bool relocated, std::uint32_t preferred_base,
+                             bool static_vfpu);
 std::string opcode_group(std::uint32_t instruction);
 
 } // namespace psprecomp::detail

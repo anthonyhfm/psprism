@@ -3,6 +3,7 @@
 #include "ge/ge_cache.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
@@ -178,6 +179,12 @@ struct GeometryVertex {
 
 static_assert(sizeof(GeometryVertex) == 11U * sizeof(float));
 
+struct GeometryTransform {
+  // Row-major matrix from the decoded vertex to PSP clip space.
+  std::array<float, 16> rows{};
+  bool clamp_depth{};
+};
+
 struct GeometryState {
   std::uint32_t render_target_address{};
   std::uint32_t render_target_stride{};
@@ -239,6 +246,7 @@ struct GeometryState {
   bool texture_alpha_used{true};
   bool texture_color_double{};
   std::uint32_t texture_environment_color{};
+  std::optional<GeometryTransform> position_transform{};
 };
 
 constexpr std::uint8_t clear_color_write_mask(std::uint32_t clear_mode) {

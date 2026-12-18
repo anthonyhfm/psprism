@@ -486,7 +486,7 @@ struct Decoder {
     const auto file_bytes = static_cast<std::size_t>(track.file_size) -
                             encoded.size();
     writable_bytes = static_cast<std::uint32_t>(
-        std::min({free_bytes, contiguous_bytes, file_bytes}));
+        std::min<std::size_t>({free_bytes, contiguous_bytes, file_bytes}));
     write_pointer = guest_buffer + ring_offset;
     pending_write_pointer = write_pointer;
     pending_writable_bytes = writable_bytes;

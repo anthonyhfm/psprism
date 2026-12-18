@@ -28,6 +28,7 @@ void usage(const char *program) {
 #ifdef PSPRISM_RUNTIME
          "Native preview (macOS arm64):\n"
          "  compile input -o game.app [--emit-asm dir [--dsym file]] [--emit-map file] [--report file] [--code-map file]\n"
+         "  compile input --backend n3ds -o directory\n"
          "  compile input --backend cpp -o game.cpp\n"
          "  analyze|verify|benchmark input [--report file]\n\n"
 #endif

@@ -88,7 +88,9 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
         src/arm64/floating.cpp
         src/arm64/vfpu.cpp
         src/native/command.cpp
-        src/macos/toolchain.cpp)
+        src/macos/toolchain.cpp
+        src/n3ds/backend.cpp
+        src/n3ds/toolchain.cpp)
     target_compile_definitions(psprism PRIVATE PSPRISM_RUNTIME="$<TARGET_FILE:refract_native>")
     add_dependencies(psprism refract_native)
 endif()
@@ -290,6 +292,13 @@ if(BUILD_TESTING)
             add_test(NAME native_vector COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_vector.sh
                 $<TARGET_FILE:psprism> ${PSP_GCC} ${PSP_LD} ${CMAKE_CURRENT_SOURCE_DIR})
             set_tests_properties(native_arm64 native_vector PROPERTIES TIMEOUT 60)
+            if(EXISTS "$ENV{DEVKITARM}/bin/arm-none-eabi-g++" AND
+               EXISTS "$ENV{DEVKITPRO}/tools/bin/3dsxtool" AND
+               EXISTS "$ENV{DEVKITPRO}/libctru/lib/libcitro3d.a")
+                add_test(NAME native_n3ds COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/n3ds.sh
+                    $<TARGET_FILE:psprism> ${PSP_GCC} ${PSP_LD} ${CMAKE_CURRENT_SOURCE_DIR})
+                set_tests_properties(native_n3ds PROPERTIES TIMEOUT 90)
+            endif()
         endif()
         add_test(
             NAME psp_cpp_psp_roundtrip

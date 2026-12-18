@@ -1,0 +1,28 @@
+; Transform GE positions, depth and texture coordinates on PICA200.
+
+.fvec clip_x, clip_y, clip_z, clip_w, texture_scale
+.bool clamp_depth
+.constf k(0, 0, 0, 0)
+.out position_out position
+.out color_out color
+.out texture_out texcoord0
+.out texture_q texcoord0w
+
+.proc main
+    dp4 position_out.x, clip_x, v0
+    dp4 position_out.y, clip_y, v0
+    dp4 r0.z, clip_z, v0
+    dp4 r0.w, clip_w, v0
+    ifu clamp_depth
+        min r1.x, k.xxxx, r0.wwww
+        max r1.y, k.xxxx, r0.wwww
+        min r0.z, r0.zzzz, r1.yyyy
+        max r0.z, r0.zzzz, r1.xxxx
+        add r0.z, r0.zzzz, -r0.wwww
+    .end
+    mov position_out.zw, r0
+    mov color_out, v1
+    mul texture_out.xy, texture_scale, v2
+    mov texture_q, v2.zzzz
+    end
+.end

@@ -1,50 +1,20 @@
 #include "native/toolchain.hpp"
 #include "arm64/backend.hpp"
-#include "iso.hpp"
+#include "n3ds/target.hpp"
+#include "native/disc.hpp"
 #include "native/files.hpp"
+#include "native/process.hpp"
 #include "project.hpp"
-#include <fcntl.h>
 #include <fstream>
 #include <future>
 #include <map>
-#include <spawn.h>
-#include <sstream>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <vector>
-extern char **environ;
 namespace psprecomp::macos {
+using native::run;
 using native::save;
 using native::Temp;
 namespace fs = std::filesystem;
 namespace {
-void run(std::vector<std::string> args, fs::path output = {}) {
-  std::vector<char *> argv;
-  for (auto &a : args)
-    argv.push_back(a.data());
-  argv.push_back(nullptr);
-  pid_t pid;
-  posix_spawn_file_actions_t actions;
-  if (posix_spawn_file_actions_init(&actions))
-    throw std::runtime_error("spawn init failed");
-  int error = 0;
-  if (!output.empty())
-    error = posix_spawn_file_actions_addopen(
-        &actions, STDOUT_FILENO, output.c_str(), O_WRONLY | O_CREAT | O_TRUNC,
-        0600);
-  if (!error)
-    error = posix_spawn(&pid, argv.front(), &actions, nullptr, argv.data(),
-                        environ);
-  posix_spawn_file_actions_destroy(&actions);
-  if (error)
-    throw std::runtime_error("cannot launch " + args.front());
-  int status;
-  while (waitpid(pid, &status, 0) < 0)
-    if (errno != EINTR)
-      throw std::runtime_error("waitpid failed");
-  if (!WIFEXITED(status) || WEXITSTATUS(status))
-    throw std::runtime_error(args.front() + " failed");
-}
 // Follow absolute Homebrew install names transitively. Only modify the
 // staged copies, then re-sign them before sealing the application.
 void bundle_libraries(const fs::path &exe, const fs::path &temp,
@@ -202,16 +172,8 @@ void AppleToolchain::bundle(const native::Application &request) const {
   save(resources / "game.json", request.report);
   if (!iso.empty()) {
     copy.get();
-    IsoImage disc(resources / "disc.iso");
-    std::ostringstream index;
-    for (auto &e : disc.entries()) {
-      auto path = e.path.generic_string();
-      if (path.find_first_of("\r\n\t") != std::string::npos)
-        throw std::runtime_error("invalid ISO path");
-      index << e.extent << " " << e.size << " " << e.directory << '\t' << path
-            << '\n';
-    }
-    save(resources / "disc-index.tsv", index.str());
+    native::write_disc_index(resources / "disc.iso",
+                             resources / "disc-index.tsv");
   }
   save(contents / "Info.plist",
        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist "
@@ -240,6 +202,8 @@ const Target &select_target(std::string_view name) {
   const auto &target = macos::default_target();
   if (name.empty() || name == target.name)
     return target;
+  if (name == "n3ds")
+    return n3ds::target();
   throw std::runtime_error("backend unavailable: " + std::string(name));
 }
 } // namespace psprecomp::native

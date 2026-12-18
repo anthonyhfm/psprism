@@ -17,18 +17,26 @@ extern "C" void refract_unknown(State *s) {
 extern "C" int refract_start(State *s, const char *guest, uint32_t image_size,
                              const char *name) {
   namespace fs = std::filesystem;
-  auto resources = fs::path(guest).parent_path();
-  auto disc = resources / "disc.iso";
-  if (fs::is_regular_file(disc))
-    setenv("REFRACT_DISC_IMAGE", disc.c_str(), 1);
-  auto home = getenv("HOME");
-  if (!home || image_size + 4096 > s->memory_size)
+  if (image_size + 4096 > s->memory_size)
     return 1;
   refract::Configuration config;
   config.image_size = image_size + 4096;
-  config.disc_root = resources / "disc";
+#ifdef __3DS__
+  (void)guest;
+  const auto resources = fs::path("sdmc:/3ds") / name;
+  config.writable_root = resources / "ms0";
+#else
+  const auto resources = fs::path(guest).parent_path();
+  const auto *home = getenv("HOME");
+  if (!home)
+    return 1;
   config.writable_root =
       fs::path(home) / "Library/Application Support/PSPRISM" / name / "ms0";
+#endif
+  const auto disc = resources / "disc.iso";
+  if (fs::is_regular_file(disc))
+    setenv("REFRACT_DISC_IMAGE", disc.c_str(), 1);
+  config.disc_root = resources / "disc";
   config.guest_executor = [](State &cpu) {
     psprism_guest_run(&cpu, 0xfffffff0, 4096);
     if (cpu.stop_reason == psprecomp::StopReason::code_write)
@@ -39,7 +47,11 @@ extern "C" int refract_start(State *s, const char *guest, uint32_t image_size,
               unsigned(cpu.stop_reason), cpu.pc, cpu.fault_address);
   };
   auto &runtime = refract::Runtime::instance();
+#ifdef __3DS__
+  runtime.set_verbose(fs::is_regular_file(resources / "verbose"));
+#else
   runtime.set_verbose(getenv("REFRACT_VERBOSE") != nullptr);
+#endif
   runtime.configure(s->memory, s->memory_size, s->memory_base,
                     std::move(config));
   runtime.prepare_state(*s);

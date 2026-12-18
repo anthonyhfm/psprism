@@ -39,17 +39,19 @@ static void open_guest_file(Implementation &implementation,
   auto descriptor = host_file::open(resolved, host_open_flags(state.gpr[5]),
                                     static_cast<int>(state.gpr[6]));
   if (descriptor >= 0 && raw_disc) {
-    if (!indexed) {
+    if (!indexed && raw_disc_view && raw_disc_view->size == 0) {
       const auto end = host_file::seek(descriptor, 0, SEEK_END);
       raw_disc_view =
           end < 0 ? std::nullopt
                   : io_state::complete_file_view(
                         *raw_disc_view, static_cast<std::uint64_t>(end));
     }
-    if (!raw_disc_view ||
-        host_file::seek(descriptor,
-                        static_cast<host_file::Offset>(raw_disc_view->base),
-                        SEEK_SET) < 0) {
+    const auto position = raw_disc_view
+                              ? host_file::seek(descriptor,
+                                  static_cast<host_file::Offset>(raw_disc_view->base),
+                                  SEEK_SET)
+                              : -1;
+    if (position < 0) {
       host_file::close(descriptor);
       descriptor = -1;
     }

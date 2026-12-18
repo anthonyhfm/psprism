@@ -26,6 +26,9 @@
 
 #define _XOPEN_SOURCE 600
 
+#if defined(__3DS__)
+#include <malloc.h>
+#endif
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -54,6 +57,8 @@ void *av_malloc(size_t size) {
     const size_t allocation_size = size ? size : 1;
 #if defined(_MSC_VER)
     ptr = _aligned_malloc(allocation_size, 32);
+#elif defined(__3DS__)
+    ptr = memalign(32, allocation_size);
 #else
     if (posix_memalign(&ptr, 32, allocation_size) != 0)
         ptr = NULL;

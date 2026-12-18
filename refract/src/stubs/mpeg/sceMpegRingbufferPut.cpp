@@ -48,7 +48,7 @@ void sceMpegRingbufferPut(Implementation& implementation, psprecomp::State& stat
       state.gpr[2] = 0xffffffffU;
       return;
     }
-    const auto added = std::clamp(
+    const auto added = std::clamp<std::int32_t>(
         static_cast<std::int32_t>(callback_result), 0, contiguous);
     if (implementation.verbose && trace_index < 16U) {
       std::fprintf(stderr,

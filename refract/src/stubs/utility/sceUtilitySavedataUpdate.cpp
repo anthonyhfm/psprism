@@ -314,7 +314,7 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
           std::uint32_t entries_address{};
           std::memcpy(&maximum, list, sizeof(maximum));
           std::memcpy(&entries_address, list + 8U, sizeof(entries_address));
-          maximum = std::min(maximum, 1024U);
+          maximum = std::min<std::uint32_t>(maximum, 1024U);
           std::uint32_t count{};
           const auto root = implementation.configuration.writable_root /
                             "PSP" / "SAVEDATA";
@@ -352,8 +352,8 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
           std::memcpy(&max_system, list + 8U, sizeof(max_system));
           std::memcpy(&normal_address, list + 28U, sizeof(normal_address));
           std::memcpy(&system_address, list + 32U, sizeof(system_address));
-          max_normal = std::min(max_normal, 1024U);
-          max_system = std::min(max_system, 1024U);
+          max_normal = std::min<std::uint32_t>(max_normal, 1024U);
+          max_system = std::min<std::uint32_t>(max_system, 1024U);
           std::uint32_t normal_count{};
           std::uint32_t system_count{};
           std::error_code file_error;

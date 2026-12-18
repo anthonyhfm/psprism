@@ -183,7 +183,7 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
         // 480x272 (Daxter's character-shadow mask does exactly this).
         const auto offscreen_target =
             framebuffer_stride != 0U && framebuffer_stride < display_width;
-        const auto render_target_width = std::clamp(
+        const auto render_target_width = std::clamp<std::uint32_t>(
             offscreen_target ? framebuffer_stride
                              : std::max(framebuffer_stride, scissor_right),
             1U, 1024U);
@@ -192,9 +192,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
         // PSP display targets at least 272 pixels tall while still allowing
         // genuinely smaller off-screen targets.
         const auto render_target_height = offscreen_target
-                                              ? std::clamp(scissor_bottom, 1U,
+                                              ? std::clamp<std::uint32_t>(scissor_bottom, 1U,
                                                            framebuffer_stride)
-                                              : std::clamp(
+                                              : std::clamp<std::uint32_t>(
                                                     std::max(scissor_bottom,
                                                              display_height),
                                                     1U, 1024U);
@@ -260,18 +260,29 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                   0U, 0U};
               auto cached_texture = texture_cache.find(texture_key);
               if (cached_texture == texture_cache.end()) {
-                cached_texture = texture_cache
-                                     .emplace(texture_key,
-                                              decode_texture(
-                                                  state, graphics.commands,
-                                                  graphics.clut))
-                                     .first;
+                ge::DecodedTextureCache* persistent_cache = nullptr;
+#ifdef __3DS__
+                persistent_cache = &graphics.texture_cache;
+#endif
+                cached_texture =
+                    texture_cache.emplace(
+                        texture_key, decode_texture(state, graphics.commands,
+                                                    graphics.clut,
+                                                    persistent_cache)).first;
               }
               auto texture = cached_texture->second;
               const auto material_color =
                   (graphics.commands[0x55U] & 0x00ffffffU) |
                   ((graphics.commands[0x58U] & 0xffU) << 24U);
               const auto through = (vertex_type & (1U << 23U)) != 0;
+#ifdef __3DS__
+              const bool gpu_positions =
+                  primitive_type >= 3 && primitive_type <= 5 &&
+                  vertex_count >= 12 &&
+                  (through || (graphics.commands[0x17U] & 1U) == 0U);
+#else
+              constexpr bool gpu_positions = false;
+#endif
               for (std::uint32_t index = 0; index < vertex_count; ++index) {
                 const auto* input =
                     source + vertex_indices[index] * layout.stride;
@@ -346,7 +357,10 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                 }
                 auto& output = vertices[index];
                 float world_position[3]{};
-                if (through) {
+                if (gpu_positions) {
+                  std::copy_n(decoded, 3, output.position);
+                  output.position[3] = 1.0F;
+                } else if (through) {
                   output.position[0] =
                       decoded[0] /
                           (static_cast<float>(render_target_width) * 0.5F) -
@@ -406,7 +420,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                 }
                 float model_normal[3]{0.0F, 0.0F, 1.0F};
                 float world_normal[3]{0.0F, 0.0F, 1.0F};
-                if (!through && layout.normal_type != 0U) {
+                const auto texgen = graphics.commands[0xc0U] & 3U;
+                if (!through && layout.normal_type != 0U &&
+                    (!gpu_positions || texgen == 1 || texgen == 2)) {
                   const auto* normal = input + layout.normal_offset;
                   if (layout.normal_type == 1U) {
                     for (std::size_t component = 0; component < 3U;
@@ -697,6 +713,12 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                   graphics.texture_generation;
               render_state.texture_content_hash = texture.content_hash;
               render_state.through_coordinates = through;
+#ifdef __3DS__
+              if (gpu_positions)
+                render_state.position_transform =
+                    ge_position_transform(graphics, render_target_width,
+                                          render_target_height, through);
+#endif
               const auto clear_mode =
                   (graphics.commands[0xd3U] & 1U) != 0;
               if (clear_mode) {

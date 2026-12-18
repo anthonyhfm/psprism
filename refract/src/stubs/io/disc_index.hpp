@@ -60,10 +60,15 @@ public:
   }
   std::vector<DiscEntry> children(const std::filesystem::path &path) const {
     std::vector<DiscEntry> result;
-    auto parent = key(path);
-    for (const auto &[name, entry] : entries)
-      if (key(entry.path.parent_path()) == parent)
-        result.push_back(entry);
+    auto prefix = key(path);
+    if (!prefix.ends_with('/'))
+      prefix += '/';
+    for (auto it = entries.lower_bound(prefix);
+         it != entries.end() && it->first.starts_with(prefix); ++it) {
+      const auto relative = std::string_view(it->first).substr(prefix.size());
+      if (!relative.empty() && relative.find('/') == std::string_view::npos)
+        result.push_back(it->second);
+    }
     return result;
   }
 };

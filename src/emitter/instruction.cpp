@@ -159,7 +159,8 @@ namespace psprecomp::detail
     }
 
     std::string emit_instruction(std::uint32_t pc, std::uint32_t instruction,
-                                 bool relocated, std::uint32_t preferred_base)
+                                 bool relocated, std::uint32_t preferred_base,
+                                 bool static_vfpu)
     {
         const auto decoded = decode_allegrex(instruction);
         const auto op = decoded.op;
@@ -173,6 +174,13 @@ namespace psprecomp::detail
         {
             return "/* unsupported/reserved PSP word */ "
                    "state.stop_reason = StopReason::invalid_pc;";
+        }
+        if (static_vfpu &&
+            (decoded.lowering == InstructionLowering::guarded_native ||
+             decoded.lowering == InstructionLowering::runtime_fallback))
+        {
+            return "execute_vfpu_static<" + hex(instruction) +
+                   ">(state, state.memory_base + " + hex(pc) + ");";
         }
         if (decoded.lowering == InstructionLowering::guarded_native)
         {
@@ -298,13 +306,13 @@ namespace psprecomp::detail
                     << reg(rs) << ";";
                 break;
             case 0x09:
+                out << "state.branch_pending = true; state.branch_target = "
+                    << reg(rs) << "; ";
                 if (rd != 0)
                 {
                     out << reg(rd) << " = state.memory_base + " << hex(pc + 8U)
-                        << "; ";
+                        << ";";
                 }
-                out << "state.branch_pending = true; state.branch_target = "
-                    << reg(rs) << ";";
                 break;
             case 0x0a:
                 if (rd == 0)
@@ -1221,6 +1229,12 @@ namespace psprecomp::detail
                    "state.stop_reason = StopReason::invalid_pc;";
         }
         return out.str();
+    }
+
+    std::string emit_instruction(std::uint32_t pc, std::uint32_t instruction,
+                                 bool relocated, std::uint32_t preferred_base)
+    {
+        return emit_instruction(pc, instruction, relocated, preferred_base, false);
     }
 
 } // namespace psprecomp::detail

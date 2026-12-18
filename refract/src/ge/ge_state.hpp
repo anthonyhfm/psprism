@@ -32,12 +32,75 @@ using TextureKey = std::array<std::uint32_t, 12>;
 
 struct TextureKeyHash {
   std::size_t operator()(const TextureKey& key) const noexcept {
-    std::size_t hash = 0xcbf29ce484222325ULL;
+    std::uint64_t hash = 0xcbf29ce484222325ULL;
     for (const auto value : key) {
       hash ^= value;
       hash *= 0x100000001b3ULL;
     }
-    return hash;
+    return static_cast<std::size_t>(hash);
+  }
+};
+
+class DecodedTextureCache {
+  struct Entry {
+    DecodedTexture texture;
+    std::vector<std::uint8_t> source;
+    std::vector<std::uint8_t> palette;
+    std::uint64_t last_used{};
+
+    std::size_t cost() const {
+      return texture.pixels->size() + source.size() + palette.size();
+    }
+  };
+
+  static constexpr std::size_t byte_limit = 4U << 20;
+  static constexpr std::size_t entry_limit = 128;
+  std::unordered_map<TextureKey, Entry, TextureKeyHash> entries_;
+  std::size_t bytes_{};
+  std::uint64_t clock_{};
+
+public:
+  const DecodedTexture* find(const TextureKey& key,
+                             std::span<const std::uint8_t> source,
+                             std::span<const std::uint8_t> palette) {
+    auto entry = entries_.find(key);
+    if (entry == entries_.end() ||
+        !std::equal(source.begin(), source.end(),
+                    entry->second.source.begin(), entry->second.source.end()) ||
+        !std::equal(palette.begin(), palette.end(),
+                    entry->second.palette.begin(), entry->second.palette.end()))
+      return nullptr;
+    entry->second.last_used = ++clock_;
+    return &entry->second.texture;
+  }
+
+  void insert(const TextureKey& key, const DecodedTexture& texture,
+              std::span<const std::uint8_t> source,
+              std::span<const std::uint8_t> palette) {
+    const auto cost = texture.pixels->size() + source.size() + palette.size();
+    if (cost > byte_limit)
+      return;
+    if (auto old = entries_.find(key); old != entries_.end()) {
+      bytes_ -= old->second.cost();
+      entries_.erase(old);
+    }
+    while (entries_.size() >= entry_limit || bytes_ + cost > byte_limit) {
+      auto oldest = std::min_element(entries_.begin(), entries_.end(),
+                                    [](const auto& a, const auto& b) {
+                                      return a.second.last_used < b.second.last_used;
+                                    });
+      bytes_ -= oldest->second.cost();
+      entries_.erase(oldest);
+    }
+    entries_.emplace(key, Entry{texture, {source.begin(), source.end()},
+                                {palette.begin(), palette.end()}, ++clock_});
+    bytes_ += cost;
+  }
+
+  void clear() {
+    entries_.clear();
+    bytes_ = 0;
+    clock_ = 0;
   }
 };
 
@@ -60,7 +123,7 @@ struct State {
   std::uint32_t bone_matrix_index{};
   std::uint32_t address_translation_width{};
   std::uint64_t texture_generation{};
-  std::unordered_map<std::uint64_t, DecodedTexture> texture_cache;
+  DecodedTextureCache texture_cache;
   Trace trace;
 
   void reset() {

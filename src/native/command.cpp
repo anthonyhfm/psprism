@@ -89,9 +89,10 @@ int command(int argc, char **argv) {
       std::count_if(p.code.begin(), p.code.end(),
                     [](const auto &entry) { return entry.second.block; });
   auto file = temp.dir / "guest.s";
+  const auto support = temp.dir / "support";
   std::ofstream stream(file);
   stream.exceptions(std::ios::failbit | std::ios::badbit);
-  auto emission = emitter.emit(p, stream);
+  auto emission = emitter.emit(p, stream, support);
   stream.close();
   std::ostringstream json;
   json << "{\"base\":" << p.base << ",\"entry\":" << p.entry
@@ -127,11 +128,14 @@ int command(int argc, char **argv) {
     fs::create_directories(assembly);
     fs::copy_file(file, assembly / "guest.s");
     file = fs::absolute(assembly / "guest.s");
+    if (fs::exists(support))
+      fs::copy(support, assembly / "support", fs::copy_options::recursive);
   }
   if (mode == "compile") {
     const auto metadata = json.str();
     toolchain.bundle(
         {file,
+         support,
          output,
          iso,
          dsym,
@@ -145,7 +149,7 @@ int command(int argc, char **argv) {
               << '\n';
   }
   if (mode == "verify")
-    toolchain.assemble(file, temp.dir / "guest.o");
+    toolchain.verify(file, support, temp.dir / "guest.o");
   if (!map.empty()) {
     std::ostringstream m;
     m << "{";

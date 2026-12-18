@@ -553,7 +553,7 @@ inline std::uint32_t key_on(std::uint32_t core_address,
     voice.envelope_phase = voice.envelope_configured
                                ? EnvelopePhase::attack
                                : EnvelopePhase::sustain;
-    return 0U;
+    return std::uint32_t{0};
   });
 }
 
@@ -569,7 +569,7 @@ inline std::uint32_t key_off(std::uint32_t core_address,
       voice.envelope_height = 0U;
       voice.envelope_phase = EnvelopePhase::off;
     }
-    return 0U;
+    return std::uint32_t{0};
   });
 }
 

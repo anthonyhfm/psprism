@@ -392,8 +392,12 @@ inline float vfpu_half_to_float(std::uint16_t value) {
     return std::bit_cast<float>(bits);
 }
 
-inline void execute_vfpu(State& state, std::uint32_t instruction,
-                         std::uint32_t current_pc) {
+// AOT callers instantiate this with a fixed instruction word. The compiler
+// selects the operation and register operands while compiling the guest.
+template <bool Static = false, std::uint32_t Word = 0>
+inline void execute_vfpu_impl(State& state, std::uint32_t dynamic_word,
+                              std::uint32_t current_pc) {
+    const auto instruction = Static ? Word : dynamic_word;
     const auto op = instruction >> 26U;
     const auto vd = instruction & 0x7fU;
     const auto vs = (instruction >> 8U) & 0x7fU;
@@ -998,6 +1002,16 @@ inline void execute_vfpu(State& state, std::uint32_t instruction,
     vfpu_apply_destination_prefix(state, result, size);
     vfpu_write_vector(state, vd, size, result);
     vfpu_eat_prefixes(state);
+}
+
+inline void execute_vfpu(State& state, std::uint32_t instruction,
+                         std::uint32_t current_pc) {
+    execute_vfpu_impl(state, instruction, current_pc);
+}
+
+template <std::uint32_t Word>
+inline void execute_vfpu_static(State& state, std::uint32_t current_pc) {
+    execute_vfpu_impl<true, Word>(state, 0, current_pc);
 }
 
 } // namespace psprecomp

@@ -159,21 +159,54 @@ void transform44(const std::array<float, 16>& matrix, const float input[3],
               matrix[11] * input[2] + matrix[15];
 }
  
+#ifdef __3DS__
+// Compose the GE transforms once per draw. PICA applies these rows to each
+// vertex and clamps projected depth before its own clipping stage.
+host::GeometryTransform ge_position_transform(
+    const ge::State& graphics, std::uint32_t width, std::uint32_t height,
+    bool through) {
+  host::GeometryTransform result;
+  auto& rows = result.rows;
+  if (through) {
+    rows = {2.0F / width, 0, 0, -1, 0, -2.0F / height, 0, 1,
+            0, 0, 1.0F / 65535.0F, 0, 0, 0, 0, 1};
+    return result;
+  }
+  result.clamp_depth = true;
+  const auto& c = graphics.commands;
+  const auto x_scale = 2.0F * float24(c[0x42]) / width;
+  const auto y_scale = -2.0F * float24(c[0x43]) / height;
+  const auto x_bias =
+      2.0F * (float24(c[0x45]) - float(c[0x4c] & 0xffffU) / 16.0F) / width - 1;
+  const auto y_bias =
+      1 - 2.0F * (float24(c[0x46]) - float(c[0x4d] & 0xffffU) / 16.0F) / height;
+  const auto z_scale = float24(c[0x44]) / 65535.0F;
+  const auto z_bias = float24(c[0x47]) / 65535.0F;
+  for (unsigned column = 0; column < 4; ++column) {
+    const auto* world = graphics.world_matrix.data() + column * 3;
+    float view[3]{};
+    transform_normal43(graphics.view_matrix, world, view);
+    if (column == 3)
+      for (unsigned row = 0; row < 3; ++row)
+        view[row] += graphics.view_matrix[9 + row];
+    float clip[4]{};
+    for (unsigned row = 0; row < 4; ++row) {
+      for (unsigned k = 0; k < 3; ++k)
+        clip[row] += graphics.projection_matrix[row + k * 4] * view[k];
+      if (column == 3)
+        clip[row] += graphics.projection_matrix[row + 12];
+    }
+    rows[column] = x_scale * clip[0] + x_bias * clip[3];
+    rows[4 + column] = y_scale * clip[1] + y_bias * clip[3];
+    rows[8 + column] = z_scale * clip[2] + z_bias * clip[3];
+    rows[12 + column] = clip[3];
+  }
+  return result;
+}
+#endif
+
 using ge::DecodedTexture;
 
-using TextureKey = std::array<std::uint32_t, 12>;
-
-struct TextureKeyHash {
-  std::size_t operator()(const TextureKey& key) const noexcept {
-    std::size_t hash = 0xcbf29ce484222325ULL;
-    for (const auto value : key) {
-      hash ^= value;
-      hash *= 0x100000001b3ULL;
-    }
-    return hash;
-  }
-};
- 
 std::uint32_t decode_16bit_color(std::uint16_t packed,
                                  std::uint32_t format) {
   const auto expand_4 = [](std::uint32_t value) { return value * 17U; };
@@ -278,7 +311,8 @@ std::uint32_t decode_dxt_texel(const std::uint8_t* block,
 DecodedTexture decode_texture(
     psprecomp::State& state,
     const std::array<std::uint32_t, 256>& commands,
-    const std::array<std::uint8_t, 1024>& clut) {
+    const std::array<std::uint8_t, 1024>& clut,
+    ge::DecodedTextureCache* cache = nullptr) {
   DecodedTexture result;
   result.format = commands[0xc3U] & 0xfU;
   const auto maximum_level = (commands[0xc2U] >> 16U) & 7U;
@@ -316,16 +350,22 @@ DecodedTexture decode_texture(
                              ? (result.buffer_width + 1U) / 2U
                              : result.buffer_width * texel_bytes;
   const auto blocks_per_row = (row_bytes + 15U) / 16U;
-  const auto block_rows = (result.height + 7U) / 8U;
   const auto swizzled = (commands[0xc2U] & 1U) != 0;
+  const auto texel_offset = [&](std::uint32_t x, std::uint32_t y) {
+    const auto byte_x = result.format == 4U ? x / 2U : x * texel_bytes;
+    return swizzled
+               ? ((y / 8U) * blocks_per_row + byte_x / 16U) * 128U +
+                     (y & 7U) * 16U + (byte_x & 15U)
+               : y * row_bytes + byte_x;
+  };
+  const auto block_offset = [&](std::uint32_t x, std::uint32_t y) {
+    return (y / 4U) * row_bytes + (x / 4U) * block_bytes;
+  };
+  const auto last_x = result.width - 1U;
+  const auto last_y = result.height - 1U;
   const auto source_size = compressed
-                               ? static_cast<std::size_t>(row_bytes) *
-                                     ((result.height + 3U) / 4U)
-                           : swizzled
-                               ? static_cast<std::size_t>(blocks_per_row) *
-                                     block_rows * 128U
-                               : static_cast<std::size_t>(row_bytes) *
-                                     result.height;
+                               ? block_offset(last_x, last_y) + block_bytes
+                               : texel_offset(last_x, last_y) + texel_bytes;
   const auto* source =
       psprecomp::mapped_address(state, result.address, source_size);
   if (source == nullptr)
@@ -338,22 +378,25 @@ DecodedTexture decode_texture(
   const auto shift = (commands[0xc5U] >> 2U) & 0x1fU;
   const auto mask = (commands[0xc5U] >> 8U) & 0xffU;
   const auto start = ((commands[0xc5U] >> 16U) & 0x1fU) << 4U;
+  const ge::TextureKey key{result.address, result.format, result.width,
+                           result.height, result.buffer_width,
+                           result.mipmap_level, swizzled,
+                           palette ? commands[0xc5U] : 0U};
+  const std::span source_bytes(source, source_size);
+  const std::span palette_bytes(clut.data(), palette ? clut.size() : 0U);
+  if (cache) {
+    if (const auto* cached = cache->find(key, source_bytes, palette_bytes))
+      return *cached;
+  }
   result.pixels = std::make_shared<std::vector<std::uint8_t>>(
       static_cast<std::size_t>(result.width) * result.height * 4U);
   for (std::uint32_t y = 0; y < result.height; ++y) {
     for (std::uint32_t x = 0; x < result.width; ++x) {
       std::uint32_t color{};
-      const auto byte_x = result.format == 4U ? x / 2U : x * texel_bytes;
-      const auto source_offset =
-          swizzled ? ((y / 8U) * blocks_per_row + byte_x / 16U) * 128U +
-                         (y & 7U) * 16U + (byte_x & 15U)
-                   : static_cast<std::size_t>(y) * row_bytes + byte_x;
+      const auto source_offset = texel_offset(x, y);
       if (compressed) {
-        const auto block_offset =
-            static_cast<std::size_t>(y / 4U) * row_bytes +
-            static_cast<std::size_t>(x / 4U) * block_bytes;
-        color = decode_dxt_texel(source + block_offset, result.format, x & 3U,
-                                 y & 3U);
+        color = decode_dxt_texel(source + block_offset(x, y), result.format,
+                                 x & 3U, y & 3U);
       } else if (result.format == 3U) {
         std::memcpy(&color, source + source_offset, sizeof(color));
       } else if (result.format < 3U) {
@@ -395,6 +438,8 @@ DecodedTexture decode_texture(
     }
   }
   result.content_hash = ge::content_hash(*result.pixels);
+  if (cache)
+    cache->insert(key, result, source_bytes, palette_bytes);
   return result;
 }
 
@@ -885,10 +930,22 @@ void request_guest_exit(Implementation& implementation) {
 bool acquire_guest_execution(Implementation& implementation) {
   std::unique_lock lock(implementation.guest_execution_mutex);
   const auto ticket = implementation.next_guest_ticket++;
-  implementation.guest_execution_changed.wait(lock, [&] {
+  const auto ready = [&] {
     return ticket == implementation.serving_guest_ticket ||
            implementation.exit_requested.load(std::memory_order_relaxed);
-  });
+  };
+#ifdef __3DS__
+  // The devkitARM condition-variable wait can leave a ticket waiter asleep
+  // in Azahar after the previous PSP thread yields. Keep the ticket order and
+  // give the 3DS scheduler a chance to run the thread holding the next ticket.
+  while (!ready()) {
+    lock.unlock();
+    host::sleep_microseconds(100);
+    lock.lock();
+  }
+#else
+  implementation.guest_execution_changed.wait(lock, ready);
+#endif
   if (implementation.exit_requested.load(std::memory_order_relaxed)) {
     guest_execution_locked = false;
     return false;
