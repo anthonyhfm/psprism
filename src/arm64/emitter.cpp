@@ -1,4 +1,5 @@
 #include "emitter.hpp"
+#include "arm64/backend.hpp"
 namespace psprecomp::arm64 {
 void Emitter::boundary(bool enter) {
   if (enter) {
@@ -122,7 +123,14 @@ bool Emitter::branch(const Instruction &i) {
   }
   return true;
 }
-std::map<std::string, size_t> emit(const Program &p, std::ostream &o) {
+namespace {
+class MachOBackend final : public native::Backend {
+public:
+  native::Emission emit(const Program &p, std::ostream &o) const override;
+  std::string label(U pc) const override { return std::format("Lpc{}", pc); }
+};
+
+native::Emission MachOBackend::emit(const Program &p, std::ostream &o) const {
   Emitter e{p, o};
   e.boundary(true);
   e.lookup();
@@ -130,9 +138,10 @@ std::map<std::string, size_t> emit(const Program &p, std::ostream &o) {
   e.services();
   e.regions();
   e.prefixes();
-  std::map<std::string, size_t> errors;
+  native::Emission result;
+  auto &errors = result.unsupported;
   for (auto &[pc, i] : p.code) {
-    e.line("Lpc{}:", pc);
+    e.line("{}:", label(pc));
     if (i.block) {
       e.line("subs w12,w12,#1\nb.hs 1f");
       e.imm("w16", pc);
@@ -151,6 +160,9 @@ std::map<std::string, size_t> emit(const Program &p, std::ostream &o) {
   }
   e.math_helpers();
   for (auto r : p.ranges) {
+    const auto guest_words = (r.end - r.begin) / 4;
+    result.table_payload_bytes +=
+        2 * guest_words + 4 * ((guest_words + 31) / 32);
     e.line(".p2align 2\n_guest_table{}:", r.begin);
     for (U pc = r.begin; pc < r.end; pc += 128)
       e.line(".long Lpc{}-_guest_table{}", pc, r.begin);
@@ -158,6 +170,21 @@ std::map<std::string, size_t> emit(const Program &p, std::ostream &o) {
     for (U pc = r.begin; pc < r.end; pc += 4)
       e.line(".short Lpc{}-Lpc{}", pc, pc - ((pc - r.begin) % 128));
   }
-  return errors;
+  e.line(".const\n.p2align 2\n.globl _psprism_image\n_psprism_image:\n.long "
+         "{},{},{},{},{}",
+         p.base, p.entry, p.gp, p.data_offset, p.ram.size());
+  e.line(".text\n.p2align 2\n.globl _psprism_start\n_psprism_start:");
+  if (p.imports.empty())
+    e.line("mov w0,#-1\nret");
+  else
+    e.line("movz w2,#{}\nmovk w2,#{},lsl #16\nb _refract_start",
+           p.image_size & 65535, p.image_size >> 16);
+  return result;
+}
+} // namespace
+
+const native::Backend &macho_backend() {
+  static const MachOBackend backend;
+  return backend;
 }
 } // namespace psprecomp::arm64

@@ -1,9 +1,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <psprecomp/native_abi.hpp>
 #include <psprecomp/runtime.hpp>
 using namespace psprecomp;
-extern "C" void psprism_guest_run(State *, uint32_t, uint32_t);
 namespace psprecomp::generated {
 void run(State &, uint32_t, uint64_t);
 }

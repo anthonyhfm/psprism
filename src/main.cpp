@@ -1,5 +1,5 @@
 #ifdef PSPRISM_RUNTIME
-#include "allegrex/ir.hpp"
+#include "native/toolchain.hpp"
 #endif
 #include "elf.hpp"
 #include "emitter.hpp"
@@ -493,7 +493,7 @@ int main(int argc, char **argv) {
 #ifdef PSPRISM_RUNTIME
     const std::string_view mode = argv[1];
     if (mode == "compile" || mode == "verify" || mode == "analyze" || mode == "benchmark")
-      return psprecomp::arm64::command(argc, argv);
+      return psprecomp::native::command(argc, argv);
 #endif
     if (std::string_view(argv[1]) == "init") {
       return run_init(parse_init_arguments(argc, argv, 2));

@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <psprecomp/interpreter.hpp>
+#include <psprecomp/native_abi.hpp>
 #include <vector>
 using namespace psprecomp;
 namespace psprecomp::generated {
@@ -20,8 +21,6 @@ static void compare(const State &a, const State &b, const char *entry) {
   }
   assert(!memcmp(a.vfpu_ctrl, b.vfpu_ctrl, sizeof a.vfpu_ctrl));
 }
-extern "C" void psprism_guest_run(State *, uint32_t, uint32_t);
-extern "C" const uint32_t psprism_image[5];
 int main(int argc, char **argv) {
   assert(argc >= 3);
   auto [base, entry, gp, offset, size] = psprism_image;

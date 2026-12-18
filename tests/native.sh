@@ -8,7 +8,12 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$gcc" -c "$root/tests/fixtures/native.S" -o "$tmp/test.o"
 "$ld" -T "$root/tests/fixtures/linked.ld" "$tmp/test.o" -o "$tmp/test.elf"
-"$compiler" verify "$tmp/test.elf"
+"$compiler" verify "$tmp/test.elf" --backend arm64
+if "$compiler" verify "$tmp/test.elf" --backend invalid-test-target >"$tmp/invalid-target.log" 2>&1; then
+  echo "An unknown backend was accepted" >&2
+  exit 1
+fi
+grep -q 'backend unavailable: invalid-test-target' "$tmp/invalid-target.log"
 "$compiler" compile "$tmp/test.elf" -o "$tmp/native.app" --emit-asm "$tmp/asm" --dsym "$tmp/native.dSYM" --emit-map "$tmp/map.json" --report "$tmp/report.json"
 app="$tmp/native.app/Contents"
 xcrun dwarfdump --uuid "$tmp/native.dSYM" | awk '{print $2}' >"$tmp/debug.uuid"

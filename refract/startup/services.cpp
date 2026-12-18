@@ -1,11 +1,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <psprecomp/native_abi.hpp>
 #include <refract/psp_sdk_stubs.hpp>
 #include <refract/refract.hpp>
 
 using psprecomp::State;
-extern "C" void psprism_guest_run(State *, uint32_t, uint32_t);
 #define PSPSDK_STUB(name)                                                      \
   extern "C" void refract_##name(State *s) { refract::pspsdk::name(*s); }
 #include <refract/psp_sdk_stubs.inc>

@@ -3,11 +3,9 @@
 #include <cstring>
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <psprecomp/native_abi.hpp>
 #include <psprecomp/runtime.hpp>
 using namespace psprecomp;
-extern "C" void psprism_guest_run(State *, uint32_t, uint32_t);
-extern "C" const uint32_t psprism_image[5];
-extern "C" int psprism_start(State *, const char *, uint32_t, const char *);
 int main(int, char **argv) {
   char path[PATH_MAX];
   uint32_t len = sizeof path;

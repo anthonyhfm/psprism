@@ -1,34 +1,23 @@
-#include "allegrex/ir.hpp"
-#include "decrypt.hpp"
-#include "emitter.hpp"
+#include "native/toolchain.hpp"
+#include "arm64/backend.hpp"
 #include "iso.hpp"
+#include "native/files.hpp"
 #include "project.hpp"
-#include <chrono>
 #include <fcntl.h>
 #include <fstream>
 #include <future>
-#include <iostream>
+#include <map>
 #include <spawn.h>
 #include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 extern char **environ;
-namespace psprecomp::arm64 {
+namespace psprecomp::macos {
+using native::save;
+using native::Temp;
 namespace fs = std::filesystem;
 namespace {
-struct Temp {
-  fs::path dir;
-  explicit Temp(fs::path parent) {
-    auto name = (parent / "psprism-XXXXXX").string();
-    if (!mkdtemp(name.data()))
-      throw std::runtime_error("cannot create temporary directory");
-    dir = name;
-  }
-  ~Temp() {
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-  }
-};
 void run(std::vector<std::string> args, fs::path output = {}) {
   std::vector<char *> argv;
   for (auto &a : args)
@@ -56,19 +45,10 @@ void run(std::vector<std::string> args, fs::path output = {}) {
   if (!WIFEXITED(status) || WEXITSTATUS(status))
     throw std::runtime_error(args.front() + " failed");
 }
-void save(fs::path path, std::string_view bytes) {
-  if (path.has_parent_path())
-    fs::create_directories(path.parent_path());
-  if (fs::exists(path))
-    throw std::runtime_error("output already exists: " + path.string());
-  std::ofstream out(path, std::ios::binary);
-  out.exceptions(std::ios::badbit | std::ios::failbit);
-  out << bytes;
-  out.close();
-}
 // Follow absolute Homebrew install names transitively. Only modify the
 // staged copies, then re-sign them before sealing the application.
-void bundle_libraries(const fs::path &exe, const fs::path &temp) {
+void bundle_libraries(const fs::path &exe, const fs::path &temp,
+                      const std::string &architecture) {
   auto frameworks = exe.parent_path().parent_path() / "Frameworks";
   auto listing = temp / "dependencies";
   std::vector<fs::path> queue{exe};
@@ -76,7 +56,7 @@ void bundle_libraries(const fs::path &exe, const fs::path &temp) {
   std::vector<std::future<void>> pending;
   for (size_t n = 0; n < queue.size(); n++) {
     auto binary = queue[n];
-    run({"/usr/bin/otool", "-arch", "arm64", "-L", binary}, listing);
+    run({"/usr/bin/otool", "-arch", architecture, "-L", binary}, listing);
     std::ifstream in(listing);
     std::string line;
     std::vector<std::string> changes{"/usr/bin/install_name_tool"};
@@ -131,8 +111,34 @@ void bundle_libraries(const fs::path &exe, const fs::path &temp) {
   for (auto &task : pending)
     task.get();
 }
-void bundle(const Program &p, fs::path assembly, fs::path output, fs::path iso,
-            std::string report, const fs::path &dsym) {
+class AppleToolchain final : public native::Toolchain {
+public:
+  AppleToolchain(std::string architecture, fs::path runtime)
+      : architecture_(std::move(architecture)), runtime_(std::move(runtime)) {}
+
+  void assemble(const fs::path &assembly, const fs::path &object,
+                bool debug) const override;
+  void bundle(const native::Application &request) const override;
+  bool supports_debug_symbols() const override { return true; }
+
+private:
+  std::string architecture_;
+  fs::path runtime_;
+};
+
+void AppleToolchain::assemble(const fs::path &assembly, const fs::path &object,
+                              bool debug) const {
+  std::vector<std::string> arguments{
+      "/usr/bin/xcrun", "clang", "-arch", architecture_, "-c",
+      assembly,         "-o",    object};
+  if (debug)
+    arguments.emplace_back("-g");
+  run(std::move(arguments));
+}
+
+void AppleToolchain::bundle(const native::Application &request) const {
+  auto output = request.output, assembly = request.assembly;
+  const auto &iso = request.disc, &dsym = request.debug_symbols;
   if (output.extension() != ".app" || fs::exists(output))
     throw std::runtime_error("choose a new .app output");
   output = fs::absolute(output);
@@ -153,18 +159,17 @@ void bundle(const Program &p, fs::path assembly, fs::path output, fs::path iso,
     });
   if (!dsym.empty()) {
     auto object = stage.dir / "guest.o";
-    run({"/usr/bin/xcrun", "clang", "-arch", "arm64", "-g", "-c", assembly,
-         "-o", object});
+    assemble(assembly, object, true);
     assembly = object;
   }
   std::vector<std::string> link{"/usr/bin/xcrun",
                                 "clang++",
                                 "-arch",
-                                "arm64",
+                                architecture_,
                                 "-Oz",
                                 "-Wl,-dead_strip",
                                 assembly,
-                                PSPRISM_RUNTIME,
+                                runtime_,
                                 "-framework",
                                 "AppKit",
                                 "-framework",
@@ -179,7 +184,7 @@ void bundle(const Program &p, fs::path assembly, fs::path output, fs::path iso,
                                 "-o",
                                 exe};
 #ifdef PSPRISM_AVCODEC
-  if (!p.imports.empty())
+  if (request.uses_refract)
     link.insert(link.end(), {PSPRISM_AVCODEC, PSPRISM_AVUTIL, PSPRISM_SWSCALE});
 #endif
   if (dsym.empty())
@@ -191,11 +196,10 @@ void bundle(const Program &p, fs::path assembly, fs::path output, fs::path iso,
     run({"/usr/bin/xcrun", "dsymutil", exe, "-o", dsym});
     run({"/usr/bin/xcrun", "strip", "-S", exe});
   }
-  if (!p.imports.empty())
-    bundle_libraries(exe, stage.dir);
-  save(resources / "guest.bin",
-       {reinterpret_cast<const char *>(p.ram.data()), p.ram.size()});
-  save(resources / "game.json", report);
+  if (request.uses_refract)
+    bundle_libraries(exe, stage.dir, architecture_);
+  save(resources / "guest.bin", request.guest_image);
+  save(resources / "game.json", request.report);
   if (!iso.empty()) {
     copy.get();
     IsoImage disc(resources / "disc.iso");
@@ -223,150 +227,19 @@ void bundle(const Program &p, fs::path assembly, fs::path output, fs::path iso,
   fs::rename(app, output);
 }
 } // namespace
-int command(int argc, char **argv) {
-  if (argc < 3)
-    throw std::runtime_error("missing input");
-  auto start = std::chrono::steady_clock::now();
-  std::string mode = argv[1], backend = "arm64";
-  fs::path input = argv[2], output, assembly, map, report, hints, dsym;
-  for (int k = 3; k < argc; k += 2) {
-    std::string arg = argv[k];
-    if (k + 1 >= argc)
-      throw std::runtime_error("missing value for " + arg);
-    auto value = argv[k + 1];
-    if (arg == "-o")
-      output = value;
-    else if (arg == "--emit-asm")
-      assembly = value;
-    else if (arg == "--dsym")
-      dsym = value;
-    else if (arg == "--code-map")
-      hints = value;
-    else if (arg == "--emit-map")
-      map = value;
-    else if (arg == "--report")
-      report = value;
-    else if (arg == "--backend")
-      backend = value;
-    else
-      throw std::runtime_error("unknown option " + arg);
-  }
-  if (mode == "compile" && output.empty())
-    throw std::runtime_error("compile requires -o");
-  if (!dsym.empty() && (mode != "compile" || backend != "arm64" ||
-                        assembly.empty() || fs::exists(dsym)))
-    throw std::runtime_error(
-        "--dsym requires a new path and native compile with --emit-asm");
-  Temp temp(fs::temp_directory_path());
-  auto info = inspect_source(input);
-  fs::path elf = input, iso;
-  if (info.kind == InputKind::iso || info.executable_encrypted) {
-    std::vector<uint8_t> data;
-    if (info.kind == InputKind::iso) {
-      iso = input;
-      data = IsoImage(input).read(info.executable_path);
-    } else {
-      std::ifstream in(input, std::ios::binary);
-      data.assign(std::istreambuf_iterator<char>(in), {});
-    }
-    if (is_encrypted_psp_data(data))
-      data = decrypt_psp_executable(data).bytes;
-    elf = temp.dir / "game.elf";
-    save(elf, {reinterpret_cast<const char *>(data.data()), data.size()});
-  }
-  auto image = load_elf(elf);
-  auto code_map = hints.empty() ? CodeMap{} : load_code_map(hints);
-  if (backend == "cpp" && mode == "compile") {
-    if (output.extension() != ".cpp" || fs::exists(output))
-      throw std::runtime_error("cpp backend requires a new .cpp output");
-    emit_cpp(image, output, hints.empty() ? nullptr : &code_map);
-    return 0;
-  }
-  if (backend != "arm64")
-    throw std::runtime_error("invalid backend");
-  Program p(image);
-  // Add scheduling boundaries without removing any legal indirect targets.
-  for (auto &entries : {&code_map.function_starts, &code_map.block_entries}) {
-    for (auto offset : *entries) {
-      if (auto it = p.code.find(p.base + offset); it != p.code.end())
-        it->second.block = true;
-    }
-  }
-  size_t tables = 2 * p.code.size(), blocks = 0;
-  for (auto r : p.ranges)
-    tables += 4 * ((r.end - r.begin + 127) / 128);
-  for (auto &[pc, i] : p.code)
-    blocks += i.block;
-  auto file = temp.dir / "guest.s";
-  std::ofstream stream(file);
-  stream.exceptions(std::ios::failbit | std::ios::badbit);
-  auto errors = emit(p, stream);
-  stream << ".const\n.p2align 2\n.globl _psprism_image\n_psprism_image:\n.long "
-         << p.base << "," << p.entry << "," << p.gp << "," << p.data_offset
-         << "," << p.ram.size() << "\n";
-  stream << ".text\n.p2align 2\n.globl _psprism_start\n_psprism_start:\n";
-  if (!p.imports.empty())
-    stream << "movz w2,#" << (image.memory_size() & 65535) << "\nmovk w2,#"
-           << (image.memory_size() >> 16) << ",lsl #16\nb _refract_start\n";
-  else
-    stream << "mov w0,#-1\nret\n";
-  stream.close();
-  std::ostringstream json;
-  json << "{\"base\":" << p.base << ",\"entry\":" << p.entry
-       << ",\"gp\":" << p.gp << ",\"instructions\":" << p.code.size()
-       << ",\"blocks\":" << blocks << ",\"table_payload_bytes\":" << tables
-       << ",\"guest_bytes\":" << p.ram.size()
-       << ",\"assembly_bytes\":" << fs::file_size(file)
-       << ",\"relocations\":" << image.relocations.size()
-       << ",\"imports\":" << image.imports.size()
-       << ",\"unknown_imports\":" << p.unknown << ",\"unsupported\":{";
-  bool first = true;
-  for (auto &[name, count] : errors) {
-    json << (first ? "" : ",") << '"' << name << "\":" << count;
-    first = false;
-  }
-  json << "}}\n";
-  std::cout << json.str() << std::flush;
-  if (!report.empty())
-    save(report, json.str());
-  if (mode == "benchmark")
-    std::cout << "frontend_and_emission_ms="
-              << std::chrono::duration<double, std::milli>(
-                     std::chrono::steady_clock::now() - start)
-                     .count()
-              << '\n';
-  if (!errors.empty()) {
-    if (mode == "analyze" || mode == "benchmark")
-      return 0;
-    throw std::runtime_error("unsupported native operations");
-  }
-  if (!assembly.empty()) {
-    fs::create_directories(assembly);
-    fs::copy_file(file, assembly / "guest.s");
-    file = fs::absolute(assembly / "guest.s");
-  }
-  if (mode == "compile") {
-    bundle(p, file, output, iso, json.str(), dsym);
-    std::cout << "app=" << output << " build_ms="
-              << std::chrono::duration<double, std::milli>(
-                     std::chrono::steady_clock::now() - start)
-                     .count()
-              << '\n';
-  }
-  if (mode == "verify")
-    run({"/usr/bin/xcrun", "clang", "-arch", "arm64", "-c", file, "-o",
-         temp.dir / "guest.o"});
-  if (!map.empty()) {
-    std::ostringstream m;
-    m << "{";
-    first = true;
-    for (auto &[pc, i] : p.code) {
-      m << (first ? "" : ",") << '"' << pc << "\":\"Lpc" << pc << "\"";
-      first = false;
-    }
-    m << "}\n";
-    save(map, m.str());
-  }
-  return 0;
+const native::Target &default_target() {
+  static const AppleToolchain toolchain("arm64", PSPRISM_RUNTIME);
+  static const native::Target target{"arm64", arm64::macho_backend(),
+                                     toolchain};
+  return target;
 }
-} // namespace psprecomp::arm64
+} // namespace psprecomp::macos
+
+namespace psprecomp::native {
+const Target &select_target(std::string_view name) {
+  const auto &target = macos::default_target();
+  if (name.empty() || name == target.name)
+    return target;
+  throw std::runtime_error("backend unavailable: " + std::string(name));
+}
+} // namespace psprecomp::native

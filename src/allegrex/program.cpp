@@ -3,12 +3,13 @@
 #include <psprecomp/relocation.hpp>
 #include <set>
 #include <stdexcept>
-namespace psprecomp::arm64 {
+namespace psprecomp::allegrex {
 Program::Program(const ElfImage &image)
     : base(image.preferred_base ? image.preferred_base : 0x08800000),
-      entry(base + image.entry), gp(0) {
+      entry(base + image.entry), gp(0), image_size(0) {
   if (base >= 0x0a000000 || image.memory_size() > 0x0a000000 - base)
     throw std::runtime_error("image exceeds PSP RAM");
+  image_size = static_cast<U>(image.memory_size());
   ram = image.memory_image();
   std::vector<PspLoadSegment> segments;
   std::vector<PspRelocationRecord> records;
@@ -92,4 +93,4 @@ Program::Program(const ElfImage &image)
     ++data_offset;
   ram.erase(ram.begin(), ram.begin() + data_offset);
 }
-} // namespace psprecomp::arm64
+} // namespace psprecomp::allegrex

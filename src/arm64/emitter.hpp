@@ -1,8 +1,12 @@
 #pragma once
 #include "allegrex/ir.hpp"
 #include <format>
+#include <ostream>
 #include <psprecomp/runtime.hpp>
 namespace psprecomp::arm64 {
+using allegrex::Instruction;
+using allegrex::Program;
+using allegrex::U;
 // w8-11 and w17 are transient. Preserve w12 (budget), w13 (return PC),
 // w14 (branch predicate), w15 (indirect target) across every delay slot.
 struct Emitter {

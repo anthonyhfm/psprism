@@ -87,6 +87,7 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
         src/arm64/memory.cpp
         src/arm64/floating.cpp
         src/arm64/vfpu.cpp
+        src/native/command.cpp
         src/macos/toolchain.cpp)
     target_compile_definitions(psprism PRIVATE PSPRISM_RUNTIME="$<TARGET_FILE:refract_native>")
     add_dependencies(psprism refract_native)
