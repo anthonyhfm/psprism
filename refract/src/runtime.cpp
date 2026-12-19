@@ -13,6 +13,7 @@
 #include "ge/ge_n3ds_vertices.hpp"
 #include "ge/ge_list_probe.hpp"
 #include "host/n3ds/frame_profile.hpp"
+#include "host/n3ds/lower_screen.hpp"
 #endif
 #include "../third_party/at3_standalone/at3_decoders.h"
 #include "stubs/io/devctl_state.hpp"
@@ -505,34 +506,53 @@ struct UtilityText {
   const char* yes;
   const char* no;
   const char* empty;
+  struct {
+    const char* load;
+    const char* save;
+    const char* remove;
+    const char* overwrite;
+    const char* no_data;
+  } actions;
 };
 
 UtilityText utility_text(std::uint32_t language) {
   static constexpr UtilityText translations[] = {
       {"セーブデータをロード", "セーブデータを保存", "セーブデータを削除",
-       "メッセージ", "文字入力", "決定", "戻る", "はい", "いいえ", "空きスロット"},
+       "メッセージ", "文字入力", "決定", "戻る", "はい", "いいえ", "空きスロット",
+       {"ロード", "保存", "削除", "上書き", "セーブデータがありません"}},
       {"Load saved data", "Save data", "Delete saved data", "Message",
-       "Text input", "OK", "Back", "Yes", "No", "Empty slot"},
+       "Text input", "OK", "Back", "Yes", "No", "Empty slot",
+       {"Load", "Save", "Delete", "Overwrite", "No saved data"}},
       {"Charger les données", "Sauvegarder", "Supprimer la sauvegarde",
-       "Message", "Saisie de texte", "OK", "Retour", "Oui", "Non", "Emplacement vide"},
+       "Message", "Saisie de texte", "OK", "Retour", "Oui", "Non", "Emplacement vide",
+       {"Charger", "Sauvegarder", "Supprimer", "Écraser", "Aucune sauvegarde"}},
       {"Cargar datos", "Guardar datos", "Eliminar datos", "Mensaje",
-       "Entrada de texto", "Aceptar", "Atrás", "Sí", "No", "Ranura vacía"},
+       "Entrada de texto", "Aceptar", "Atrás", "Sí", "No", "Ranura vacía",
+       {"Cargar", "Guardar", "Eliminar", "Sobrescribir", "No hay datos guardados"}},
       {"Spielstand laden", "Spielstand speichern", "Spielstand löschen",
-       "Meldung", "Texteingabe", "OK", "Zurück", "Ja", "Nein", "Leerer Speicherplatz"},
+       "Meldung", "Texteingabe", "OK", "Zurück", "Ja", "Nein", "Leerer Speicherplatz",
+       {"Laden", "Speichern", "Löschen", "Überschreiben", "Keine Spielstände"}},
       {"Carica dati", "Salva dati", "Elimina dati", "Messaggio",
-       "Inserimento testo", "OK", "Indietro", "Sì", "No", "Slot vuoto"},
+       "Inserimento testo", "OK", "Indietro", "Sì", "No", "Slot vuoto",
+       {"Carica", "Salva", "Elimina", "Sovrascrivi", "Nessun dato salvato"}},
       {"Gegevens laden", "Gegevens opslaan", "Gegevens verwijderen",
-       "Bericht", "Tekstinvoer", "OK", "Terug", "Ja", "Nee", "Leeg slot"},
+       "Bericht", "Tekstinvoer", "OK", "Terug", "Ja", "Nee", "Leeg slot",
+       {"Laden", "Opslaan", "Verwijderen", "Overschrijven", "Geen opgeslagen gegevens"}},
       {"Carregar dados", "Guardar dados", "Eliminar dados", "Mensagem",
-       "Introdução de texto", "OK", "Voltar", "Sim", "Não", "Espaço vazio"},
+       "Introdução de texto", "OK", "Voltar", "Sim", "Não", "Espaço vazio",
+       {"Carregar", "Guardar", "Eliminar", "Substituir", "Sem dados guardados"}},
       {"Загрузить данные", "Сохранить данные", "Удалить данные", "Сообщение",
-       "Ввод текста", "ОК", "Назад", "Да", "Нет", "Пустая ячейка"},
+       "Ввод текста", "ОК", "Назад", "Да", "Нет", "Пустая ячейка",
+       {"Загрузить", "Сохранить", "Удалить", "Перезаписать", "Нет сохранённых данных"}},
       {"저장 데이터 불러오기", "데이터 저장", "저장 데이터 삭제", "메시지",
-       "문자 입력", "확인", "뒤로", "예", "아니요", "빈 슬롯"},
+       "문자 입력", "확인", "뒤로", "예", "아니요", "빈 슬롯",
+       {"불러오기", "저장", "삭제", "덮어쓰기", "저장 데이터가 없습니다"}},
       {"載入保存資料", "保存資料", "刪除保存資料", "訊息", "文字輸入",
-       "確定", "返回", "是", "否", "空白欄位"},
+       "確定", "返回", "是", "否", "空白欄位",
+       {"載入", "保存", "刪除", "覆寫", "沒有保存資料"}},
       {"载入保存数据", "保存数据", "删除保存数据", "消息", "文字输入",
-       "确定", "返回", "是", "否", "空白栏位"},
+       "确定", "返回", "是", "否", "空白栏位",
+       {"载入", "保存", "删除", "覆盖", "没有保存数据"}},
   };
   return translations[language < std::size(translations) ? language : 1U];
 }
@@ -626,6 +646,10 @@ std::string file_timestamp(const std::filesystem::path& path) {
       file_time - decltype(file_time)::clock::now() +
       std::chrono::system_clock::now());
   const auto time = std::chrono::system_clock::to_time_t(system_time);
+#ifdef __3DS__
+  // Missing archive timestamps in Azahar appear as the Unix epoch.
+  if (time < 86400) return {};
+#endif
   std::tm local{};
 #if defined(_WIN32)
   if (localtime_s(&local, &time) != 0) return {};
@@ -1484,6 +1508,25 @@ void Runtime::configure(std::uint8_t* memory, std::size_t size,
     }
   }
   host::initialize_frontend();
+#ifdef __3DS__
+  // Use the same disc index as guest I/O. No extracted game art needs to
+  // be bundled with the executable, and ELF-only builds can omit the ISO.
+  const auto artwork = [&](const char* name) -> std::vector<std::uint8_t> {
+    constexpr std::size_t limit = 1U << 20;
+    const auto path = implementation_->configuration.disc_root / "PSP_GAME" / name;
+    const auto* entry = implementation_->disc_index.find(path);
+    if (!entry) return read_binary_file(path, limit);
+    if (entry->directory || !entry->view.size || entry->view.size > limit)
+      return {};
+    std::ifstream input(implementation_->disc_image, std::ios::binary);
+    input.seekg(static_cast<std::streamoff>(entry->view.base));
+    std::vector<std::uint8_t> bytes(entry->view.size);
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), bytes.size()))
+      return {};
+    return bytes;
+  };
+  host::n3ds::show_backdrop(artwork("PIC1.PNG"), artwork("ICON0.PNG"));
+#endif
   if (implementation_->verbose) {
     const auto disc = implementation_->configuration.disc_root.string();
     const auto writable =

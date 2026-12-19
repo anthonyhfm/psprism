@@ -93,6 +93,7 @@ TEST_RUNNERS := \
     $(BIN_DIR)/emitter_tests \
     $(BIN_DIR)/refract_utility_tests \
     $(BIN_DIR)/refract_audio_tests \
+    $(BIN_DIR)/refract_touch_tests \
     $(BIN_DIR)/refract_atrac_tests \
     $(BIN_DIR)/refract_ge_tests \
     $(BIN_DIR)/refract_mpeg_tests
@@ -161,6 +162,9 @@ $(BIN_DIR)/refract_utility_tests: tests/refract_utility_tests.cpp refract/src/ut
 
 $(BIN_DIR)/refract_audio_tests: tests/refract_audio_tests.cpp refract/src/host/audio_engine.cpp | $(BIN_DIR)
 	$(CXX) $(COMMON_FLAGS) -Iinclude -Irefract/src $^ -o $@
+
+$(BIN_DIR)/refract_touch_tests: tests/refract_touch_tests.cpp refract/src/host/n3ds/touch_dialog.cpp refract/src/host/n3ds/artwork.cpp refract/src/host/n3ds/touch_dialog.hpp refract/src/host/n3ds/artwork.hpp refract/third_party/stb/stb_image.h | $(BIN_DIR)
+	$(CXX) $(COMMON_FLAGS) -Iinclude -Irefract/src $(filter %.cpp,$^) -o $@
 
 $(BIN_DIR)/refract_atrac_tests: tests/refract_atrac_tests.cpp $(ATRAC_OBJS) | $(BIN_DIR)
 	$(CXX) $(COMMON_FLAGS) -Iinclude -Irefract/src -Irefract/third_party/at3_standalone $^ -o $@

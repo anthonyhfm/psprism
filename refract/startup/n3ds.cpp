@@ -1,3 +1,4 @@
+#include "host/n3ds/lower_screen.hpp"
 #include <3ds.h>
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +15,7 @@ u32 __ctru_linear_heap_size = 16U << 20;
 
 int main() {
   gfxInitDefault();
-  consoleInit(GFX_BOTTOM, nullptr);
+  const char *failure = "See psprism.log for details.";
   bool new_system = false;
   APT_CheckNew3DS(&new_system);
   if (new_system)
@@ -36,7 +37,7 @@ int main() {
     if (auto *file = freopen(log, "w", stderr))
       setvbuf(file, nullptr, _IOLBF, 0);
   }
-  printf("PSPRISM / ARM11\n%s\n", psprism_3ds_name);
+  fprintf(stderr, "PSPRISM / ARM11\n%s\n", psprism_3ds_name);
   fprintf(stderr,
           "New 3DS: %s, application heap=%lu bytes, linear heap=%lu bytes\n",
           new_system ? "yes" : "no",
@@ -74,18 +75,20 @@ int main() {
             psprism_guest_run(&cpu, 0xfffffffc, 4096);
           } while (cpu.stop_reason == StopReason::step_limit && aptMainLoop());
         }
-        printf("v0=%lu reason=%u\n", cpu.gpr[2], unsigned(cpu.stop_reason));
         fprintf(stderr, "v0=%lu reason=%u pc=%08lx\n", cpu.gpr[2],
                 unsigned(cpu.stop_reason), cpu.pc);
         result = cpu.stop_reason != StopReason::returned;
       }
     } else {
-      printf("Could not read the guest image.\n");
+      failure = "Could not read the guest image.";
     }
   } else {
-    printf("New 3DS with sufficient memory required.\n");
+    failure = new_system ? "Could not initialize RAM or RomFS."
+                         : "A New Nintendo 3DS is required.";
   }
-  printf("Result %d. Press START to exit.\n", result);
+  fprintf(stderr, "Result %d. %s\n", result, result ? failure : "Finished.");
+  refract::host::n3ds::show_status(result ? "Could not run game" : "Game closed",
+                                   result ? failure : psprism_3ds_name, result != 0);
   while (aptMainLoop()) {
     hidScanInput();
     if (hidKeysDown() & KEY_START)

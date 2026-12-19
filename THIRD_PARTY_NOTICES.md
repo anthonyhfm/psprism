@@ -17,6 +17,13 @@ The decoder files retain notices for Fabrice Bellard, Michael Niedermayer,
 Loren Merritt, Maxim Poliakovski, Benjamin Larsson, and other contributors as
 applicable to each file.
 
+## stb_image
+
+The New Nintendo 3DS frontend uses the PNG decoder from
+[stb_image 2.34](https://github.com/nothings/stb/blob/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h).
+Copyright (c) 2017 Sean Barrett. The bundled header at
+`refract/third_party/stb/stb_image.h` includes the MIT license used here.
+
 ## PSPSDK headers
 
 - Location: `refract/include/pspsdk/`

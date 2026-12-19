@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
+#ifdef __3DS__
+#include <functional>
+#endif
 #include <memory>
 #include <optional>
 #include <string>
@@ -141,6 +144,10 @@ struct DialogItem {
   std::vector<std::uint8_t> icon_png;
   std::vector<std::uint8_t> preview_png;
   bool empty{};
+#ifdef __3DS__
+  // Keep the images for off-screen slots on the SD card.
+  std::function<std::vector<std::uint8_t>(const char*)> load_image{};
+#endif
 };
 
 struct OskField {

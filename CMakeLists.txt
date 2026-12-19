@@ -192,6 +192,14 @@ if(BUILD_TESTING)
         -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME refract_audio_tests COMMAND refract_audio_tests)
 
+    add_executable(refract_touch_tests
+        tests/refract_touch_tests.cpp
+        refract/src/host/n3ds/touch_dialog.cpp
+        refract/src/host/n3ds/artwork.cpp)
+    target_include_directories(refract_touch_tests PRIVATE include refract/src)
+    target_compile_options(refract_touch_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME refract_touch_tests COMMAND refract_touch_tests)
+
     add_executable(refract_atrac_tests tests/refract_atrac_tests.cpp)
     target_include_directories(refract_atrac_tests PRIVATE
         include

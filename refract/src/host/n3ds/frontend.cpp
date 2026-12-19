@@ -1,5 +1,7 @@
 #include "geometry.hpp"
 #include "host/host.hpp"
+#include "lower_screen.hpp"
+#include "touch_dialog.hpp"
 
 #include <3ds.h>
 #include <atomic>
@@ -51,69 +53,16 @@ struct DisplayWorker {
 };
 
 std::mutex dialog_mutex;
-std::optional<DialogModel> dialog;
-std::optional<DialogResult> dialog_result;
-bool dialog_drawn{};
+n3ds::TouchDialog dialog;
 
-bool update_dialog(std::uint32_t keys) {
+bool update_dialog(unsigned held, std::optional<n3ds::Point> touch) {
   std::lock_guard lock(dialog_mutex);
-  if (!dialog) {
-    if (dialog_drawn) {
-      consoleClear();
-      dialog_drawn = false;
-    }
-    return false;
-  }
-  auto &model = *dialog;
-  bool redraw = !dialog_drawn;
-  if (!model.items.empty()) {
-    if ((keys & KEY_DUP) && model.selected_item > 0) {
-      --model.selected_item;
-      redraw = true;
-    }
-    if ((keys & KEY_DDOWN) && model.selected_item + 1 < model.items.size()) {
-      ++model.selected_item;
-      redraw = true;
-    }
-  }
-  if (model.yes_no && (keys & (KEY_DLEFT | KEY_DRIGHT))) {
-    model.default_no = !model.default_no;
-    redraw = true;
-  }
-  const auto confirm = model.confirm_with_cross ? KEY_B : KEY_A;
-  const auto cancel = model.confirm_with_cross ? KEY_A : KEY_B;
-  if (keys & (confirm | cancel)) {
-    dialog_result =
-        DialogResult{.id = model.id,
-                     .cancelled = bool(keys & cancel),
-                     .affirmative = !model.yes_no || !model.default_no,
-                     .selected_item = model.selected_item,
-                     .field_text = {}};
-    dialog.reset();
-    consoleClear();
-    dialog_drawn = false;
-    return true;
-  }
-  if (redraw) {
-    consoleClear();
-    std::printf("%s\n\n%s\n%s\n", model.title.c_str(), model.message.c_str(),
-                model.detail.c_str());
-    if (!model.items.empty()) {
-      const auto first = model.selected_item > 2 ? model.selected_item - 2 : 0;
-      const auto last = std::min(first + 5, model.items.size());
-      for (auto index = first; index < last; ++index)
-        std::printf("%c %.33s\n", index == model.selected_item ? '>' : ' ',
-                    model.items[index].title.c_str());
-    }
-    if (model.yes_no)
-      std::printf("  %c %s    %c %s\n", model.default_no ? ' ' : '>',
-                  model.yes_label.c_str(), model.default_no ? '>' : ' ',
-                  model.no_label.c_str());
-    std::printf("\n%c Confirm  %c Back\n", confirm == KEY_A ? 'A' : 'B',
-                cancel == KEY_A ? 'A' : 'B');
-    dialog_drawn = true;
-  }
-  return true;
+  const auto now =
+      dialog.visible() ? static_cast<std::uint32_t>(osGetTime()) : 0U;
+  const bool consumed = dialog.update(held, touch, now);
+  if (dialog.repaint(now))
+    n3ds::draw_lower_screen(dialog);
+  return consumed;
 }
 
 std::uint32_t color(const std::uint8_t *pixel, std::uint32_t format) {
@@ -136,11 +85,6 @@ std::uint32_t color(const std::uint8_t *pixel, std::uint32_t format) {
 
 void scan_input() {
   hidScanInput();
-  if (update_dialog(hidKeysDown())) {
-    buttons.store(0);
-    analog.store(0x8080);
-    return;
-  }
   const auto held = hidKeysHeld();
   constexpr std::pair<unsigned, unsigned> mapping[] = {
       {KEY_SELECT, 0x000001}, {KEY_START, 0x000008}, {KEY_DUP, 0x000010},
@@ -152,6 +96,17 @@ void scan_input() {
   for (auto [key, psp] : mapping)
     if (held & key)
       result |= psp;
+  std::optional<n3ds::Point> touch;
+  if (held & KEY_TOUCH) {
+    touchPosition position{};
+    hidTouchRead(&position);
+    touch = n3ds::Point{position.px, position.py};
+  }
+  if (update_dialog(result, touch)) {
+    buttons.store(0);
+    analog.store(0x8080);
+    return;
+  }
   buttons.store(result);
   circlePosition stick{};
   hidCircleRead(&stick);
@@ -242,29 +197,20 @@ ControllerState controller_state() {
 
 void present_dialog(DialogModel model) {
   std::lock_guard lock(dialog_mutex);
-  dialog_result.reset();
-  if (model.kind == DialogKind::osk) {
-    dialog_result = DialogResult{.id = model.id, .cancelled = true};
-    return;
-  }
-  dialog_drawn = false;
-  dialog = std::move(model);
+  buttons.store(0);
+  analog.store(0x8080);
+  dialog.present(std::move(model));
 }
 std::optional<DialogResult> poll_dialog_result(std::uint64_t id) {
   std::lock_guard lock(dialog_mutex);
-  if (!dialog_result || dialog_result->id != id)
-    return {};
-  return std::exchange(dialog_result, {});
+  return dialog.take(id);
 }
 void dismiss_dialog(std::uint64_t id) {
   std::lock_guard lock(dialog_mutex);
-  if (dialog && dialog->id == id)
-    dialog.reset();
-  if (dialog_result && dialog_result->id == id)
-    dialog_result.reset();
+  dialog.dismiss(id);
 }
 bool dialog_visible() {
   std::lock_guard lock(dialog_mutex);
-  return dialog.has_value();
+  return dialog.visible();
 }
 } // namespace refract::host

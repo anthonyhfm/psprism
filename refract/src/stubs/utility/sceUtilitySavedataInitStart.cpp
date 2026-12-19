@@ -89,7 +89,19 @@ void sceUtilitySavedataInitStart(Implementation& implementation, psprecomp::Stat
                        : text.save;
     dialog.cancel_label = text.back;
     dialog.confirm_with_cross = button_swap != 0U;
+#ifdef __3DS__
+    dialog.accept_label = dialog.kind == host::DialogKind::savedata_load
+                              ? text.actions.load
+                          : dialog.kind == host::DialogKind::savedata_delete
+                              ? text.actions.remove
+                              : text.actions.save;
+    dialog.yes_label = dialog.kind == host::DialogKind::savedata_save
+                           ? text.actions.overwrite : dialog.accept_label;
+    if (implementation.savedata_names.empty())
+      dialog.message = text.actions.no_data;
+#else
     dialog.accept_label = dialog.title;
+#endif
     const auto save_root = implementation.configuration.writable_root /
                            "PSP" / "SAVEDATA";
     for (const auto& entry_name : implementation.savedata_names) {
@@ -111,8 +123,14 @@ void sceUtilitySavedataInitStart(Implementation& implementation, psprecomp::Stat
         item.detail = utility::sfo_string(sfo, "SAVEDATA_DETAIL");
         item.timestamp = file_timestamp(directory);
         item.size = directory_size_label(directory);
+#ifdef __3DS__
+        item.load_image = [directory](const char* name) {
+          return read_binary_file(directory / name, 1U << 20U);
+        };
+#else
         item.icon_png = read_binary_file(directory / "ICON0.PNG", 4U << 20U);
         item.preview_png = read_binary_file(directory / "PIC1.PNG", 4U << 20U);
+#endif
       }
       dialog.items.push_back(std::move(item));
     }

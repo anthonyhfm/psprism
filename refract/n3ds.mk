@@ -8,6 +8,8 @@ CXXFLAGS := $(ARCH) -std=gnu++20 -O2 -ffunction-sections -fdata-sections
 
 SOURCES := refract/startup/n3ds.cpp refract/startup/arm11.cpp refract/startup/services.cpp \
     refract/src/runtime.cpp refract/src/utility_data.cpp refract/src/host/common.cpp \
+    refract/src/host/n3ds/artwork.cpp refract/src/host/n3ds/lower_screen.cpp \
+    refract/src/host/n3ds/touch_dialog.cpp \
     refract/src/host/n3ds/frontend.cpp refract/src/host/n3ds/geometry.cpp \
     refract/src/host/n3ds/audio.cpp refract/src/host/n3ds/thread.cpp refract/src/host/audio_engine.cpp \
     refract/src/stubs/mpeg/media_engine.cpp \
@@ -21,7 +23,7 @@ endif
 GUEST_SOURCES := $(wildcard $(SUPPORT)/steps_*.cpp)
 GUEST_OBJECTS := $(patsubst $(SUPPORT)/%.cpp,$(OBJDIR)/guest/%.o,$(GUEST_SOURCES))
 
-OBJECTS := $(addprefix $(OBJDIR)/,$(SOURCES:.cpp=.o)) $(OBJDIR)/equal.o
+OBJECTS := $(addprefix $(OBJDIR)/,$(SOURCES:.cpp=.o)) $(OBJDIR)/equal.o $(OBJDIR)/logo.o
 
 # Optimize the rendering, audio mixing and ATRAC loops without enabling
 # fast math or increasing the size of the generated instruction helpers.
@@ -47,6 +49,10 @@ verify-guest: $(GUEST_OBJECTS)
 $(OBJDIR)/geometry.shbin: refract/src/host/n3ds/geometry.v.pica
 	@mkdir -p "$(dir $@)"
 	"$(DEVKITPRO)/tools/bin/picasso" -o "$@" "$<"
+
+$(OBJDIR)/logo.o: refract/src/host/n3ds/logo.S data/psprism_logo.png
+	@mkdir -p "$(dir $@)"
+	"$(CROSS)gcc" $(ARCH) -c "$<" -o "$@"
 
 $(OBJDIR)/equal.o: refract/src/host/n3ds/equal.S
 	@mkdir -p "$(dir $@)"

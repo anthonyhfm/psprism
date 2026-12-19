@@ -10,7 +10,7 @@ The copy in a generated game belongs to that game. Add compatibility quirks
 there when a title needs behavior that should not yet become a global default.
 
 Refract is licensed under GNU GPL version 3 or later as part of psprism.
-Bundled PSPSDK headers and the standalone ATRAC decoder retain the separate
+Bundled PSPSDK headers, stb_image and the standalone ATRAC decoder retain the separate
 licenses documented in the repository's `THIRD_PARTY_NOTICES.md`.
 
 Currently implemented building blocks include logging, process exit, clocks,
@@ -25,6 +25,12 @@ Savedata is presented as a horizontal carousel with visible neighboring slots,
 PSP metadata and `PIC1.PNG`/`ICON0.PNG` artwork. Windows keeps Win32 message
 boxes as the fallback when `REFRACT_DESKTOP_DIALOGS=OFF`. Secure savedata modes
 preserve payloads without reproducing the PSP encryption layer.
+
+On New Nintendo 3DS, Refract uses the [lower touchscreen](../src/native/README.md#touchscreen)
+for the save carousel, messages and keyboard. The game supplies its artwork
+through the disc index. Refract decodes slot images on demand and keeps up to
+four scaled previews in memory during a slide. When the dialog closes, the
+frontend restores the game artwork and logo in a single framebuffer copy.
 
 Qt is an optional system-dialog renderer for desktop targets only. It does not
 own the game window, graphics backend, filesystem, controller implementation or
