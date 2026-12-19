@@ -291,6 +291,12 @@ if(BUILD_TESTING)
         endif()
     endif()
 
+    find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME n3ds_tools COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/n3ds_tools.py)
+    endif()
+
     find_program(PSP_GCC psp-gcc HINTS "$ENV{PSPDEV}/bin")
     find_program(PSP_LD psp-ld HINTS "$ENV{PSPDEV}/bin")
     find_program(PSP_GXX psp-g++ HINTS "$ENV{PSPDEV}/bin")

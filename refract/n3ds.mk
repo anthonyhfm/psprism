@@ -5,6 +5,9 @@ ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 AT3 := refract/third_party/at3_standalone
 CPPFLAGS := -D__3DS__ -Iinclude -Irefract/include -Irefract/src -Irefract/startup -I$(AT3) -I"$(CTRU)/include"
 CXXFLAGS := $(ARCH) -std=gnu++20 -O2 -ffunction-sections -fdata-sections
+ifneq ($(strip $(PSPRISM_3DS_INPUT_SCRIPT)),)
+$(OBJDIR)/refract/src/host/n3ds/frontend.o: CPPFLAGS += -DPSPRISM_3DS_INPUT_SCRIPT='"$(PSPRISM_3DS_INPUT_SCRIPT)"'
+endif
 
 SOURCES := refract/startup/n3ds.cpp refract/startup/arm11.cpp refract/startup/services.cpp \
     refract/src/runtime.cpp refract/src/utility_data.cpp refract/src/host/common.cpp \

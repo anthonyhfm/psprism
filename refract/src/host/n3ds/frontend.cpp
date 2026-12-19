@@ -11,6 +11,10 @@
 #include <unordered_map>
 #include <utility>
 
+#ifdef PSPRISM_3DS_INPUT_SCRIPT
+#include PSPRISM_3DS_INPUT_SCRIPT
+#endif
+
 namespace refract::host {
 namespace n3ds {
 void report_guest_imports();
@@ -54,6 +58,9 @@ struct DisplayWorker {
 
 std::mutex dialog_mutex;
 n3ds::TouchDialog dialog;
+#ifdef PSPRISM_3DS_INPUT_SCRIPT
+std::optional<DialogResult> scripted_result;
+#endif
 
 bool update_dialog(unsigned held, std::optional<n3ds::Point> touch) {
   std::lock_guard lock(dialog_mutex);
@@ -156,6 +163,9 @@ void present_frame(const std::uint8_t *pixels, std::uint32_t stride,
                    std::uint32_t format, std::uint32_t address) {
   if (!pixels || format > 3 || !width || !height || stride < width)
     return;
+#ifdef PSPRISM_3DS_INPUT_SCRIPT
+  test_input::advance();
+#endif
   // A completed GE frame already owns this flip. Only consume one matching
   // flip, so video and subsequent CPU-only frames still use their pixels.
   if (n3ds::consume_display_target(address, stride, format)) {
@@ -191,6 +201,10 @@ void present_frame(const std::uint8_t *pixels, std::uint32_t stride,
 }
 
 ControllerState controller_state() {
+#ifdef PSPRISM_3DS_INPUT_SCRIPT
+  if (const auto scripted = test_input::controller())
+    return *scripted;
+#endif
   const auto value = analog.load();
   return {buttons.load(), std::uint8_t(value), std::uint8_t(value >> 8)};
 }
@@ -199,14 +213,31 @@ void present_dialog(DialogModel model) {
   std::lock_guard lock(dialog_mutex);
   buttons.store(0);
   analog.store(0x8080);
+#ifdef PSPRISM_3DS_INPUT_SCRIPT
+  scripted_result.reset();
+  if (model.kind == DialogKind::savedata_load) {
+    if (const auto slot = test_input::load_slot(model)) {
+      scripted_result = DialogResult{.id = model.id, .selected_item = *slot};
+      return;
+    }
+  }
+#endif
   dialog.present(std::move(model));
 }
 std::optional<DialogResult> poll_dialog_result(std::uint64_t id) {
   std::lock_guard lock(dialog_mutex);
+#ifdef PSPRISM_3DS_INPUT_SCRIPT
+  if (scripted_result && scripted_result->id == id)
+    return std::exchange(scripted_result, {});
+#endif
   return dialog.take(id);
 }
 void dismiss_dialog(std::uint64_t id) {
   std::lock_guard lock(dialog_mutex);
+#ifdef PSPRISM_3DS_INPUT_SCRIPT
+  if (scripted_result && scripted_result->id == id)
+    scripted_result.reset();
+#endif
   dialog.dismiss(id);
 }
 bool dialog_visible() {
