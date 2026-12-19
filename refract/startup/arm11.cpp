@@ -6,13 +6,19 @@ using namespace psprecomp;
 
 namespace {
 using Step = void (*)(State &, std::uint32_t);
-// Loaded by the ARM fragments via r2. Round the bound down to keep every
-// aligned halfword and word access inside the mapped RAM.
+// The native memory path counts aligned words backwards from the PSP RAM
+// ceiling. A zero bound sends every access through the checked C++ path.
 struct FastRam {
-  const std::uint8_t *data;
-  std::uint32_t base, size;
+  std::uintptr_t bias;
+  std::uint32_t read_words, write_words;
 };
-static_assert(offsetof(FastRam, base) == 4 && offsetof(FastRam, size) == 8);
+static_assert(offsetof(FastRam, read_words) == 4 &&
+              offsetof(FastRam, write_words) == 8);
+static_assert(offsetof(State, fpr) == 136 && offsetof(State, fcr31) == 264 &&
+              offsetof(State, vfpu) == 268 &&
+              offsetof(State, vfpu_ctrl) == 780 && offsetof(State, pc) == 844 &&
+              offsetof(State, scratchpad) == 860 &&
+              offsetof(State, scratchpad_size) == 864);
 
 struct Range {
   std::uint32_t begin, end;
@@ -107,11 +113,17 @@ extern "C" void psprism_guest_run(State *state, std::uint32_t return_pc,
                                   std::uint32_t budget) {
   auto &cpu = *state;
   cpu.stop_reason = StopReason::running;
-  const FastRam ram{
-      cpu.memory, cpu.memory_base,
-      cpu.memory ? static_cast<std::uint32_t>(cpu.memory_size & ~3U) : 0U};
+  constexpr std::uint32_t ram_end = 0x0a000000;
+  const bool full_ram = cpu.memory && cpu.memory_base < ram_end &&
+                        cpu.memory_size == ram_end - cpu.memory_base;
+  std::uint32_t writable_base = cpu.memory_base;
+  for (auto *r = psprism_arm11_ranges; r->end; ++r)
+    writable_base = std::max(writable_base, r->end);
+  const auto writable_words =
+      full_ram && writable_base < ram_end ? (ram_end - writable_base) / 4 : 0;
+  FastRam ram{reinterpret_cast<std::uintptr_t>(cpu.memory) - cpu.memory_base,
+              full_ram ? cpu.memory_size / 4 : 0, 0};
   while (budget) {
-    --budget;
     if (cpu.pc == return_pc && !cpu.branch_pending) {
       cpu.stop_reason = StopReason::returned;
       return;
@@ -123,11 +135,20 @@ extern "C" void psprism_guest_run(State *state, std::uint32_t return_pc,
       return;
     }
 
-    if (!cpu.branch_pending) {
+    if (cpu.branch_pending) {
+      --budget;
+    } else {
       const auto *slot = range->offsets + (cpu.pc - range->begin) / 4;
       const auto fragment = reinterpret_cast<const void *>(
           reinterpret_cast<std::uintptr_t>(slot) + *slot);
+      ram.write_words = cpu.reservation ? 0 : writable_words;
       const auto next = psprism_arm11_enter(cpu.gpr, fragment, &ram, &budget);
+      // Linked branches already consume budget. Charge dispatch afterwards
+      // so even a one-unit slice can make progress at a branch.
+      if (budget)
+        --budget;
+      if (next == 0x60000000U)
+        continue; // An indirect jump outside the fast table wrote the full PC.
       cpu.pc = next & 0x1fffffffU;
       if (next & 0x40000000U)
         break;
@@ -168,6 +189,8 @@ extern "C" void psprism_guest_run(State *state, std::uint32_t return_pc,
     cpu.pc = current_pc + 4;
     step(cpu, current_pc);
     cpu.gpr[0] = 0;
+    if (cpu.stop_reason == StopReason::memory_fault)
+      cpu.pc = cpu.fault_pc = current_pc;
     if (delay_slot && cpu.stop_reason == StopReason::running)
       cpu.pc = target;
     if (cpu.stop_reason != StopReason::running)

@@ -61,7 +61,7 @@ PSPRISM_SRCS := \
     src/project/hydrate.cpp
 
 ifeq ($(UNAME_S)-$(shell uname -m),Darwin-arm64)
-PSPRISM_SRCS += src/allegrex/program.cpp src/arm64/emitter.cpp src/arm64/integer.cpp src/arm64/memory.cpp src/arm64/floating.cpp src/arm64/vfpu.cpp src/native/command.cpp src/macos/toolchain.cpp src/n3ds/backend.cpp src/n3ds/toolchain.cpp
+PSPRISM_SRCS += src/allegrex/program.cpp src/arm64/emitter.cpp src/arm64/integer.cpp src/arm64/memory.cpp src/arm64/floating.cpp src/arm64/vfpu.cpp src/native/command.cpp src/macos/toolchain.cpp src/n3ds/backend.cpp src/n3ds/vfpu.cpp src/n3ds/toolchain.cpp
 NATIVE_RUNTIME := $(abspath $(BUILD_DIR)/librefract_native.a)
 $(OBJ_DIR)/src/%.o: COMMON_FLAGS += -Irefract/include -DPSPRISM_RUNTIME=\"$(NATIVE_RUNTIME)\"
 endif
