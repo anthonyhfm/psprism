@@ -62,34 +62,52 @@ void sceKernelWaitSema(Implementation& implementation, psprecomp::State& state) 
     if (found != semaphore->waiting_tickets.end())
       semaphore->waiting_tickets.erase(found);
   };
+  int remaining_count{};
   {
     GuestExecutionPause pause(implementation);
+#ifdef __3DS__
+    // A libctru condition-variable waiter can miss a notification in Azahar.
+    // Recheck the predicate under the mutex even when no wakeup is delivered.
+    const auto deadline = timeout_microseconds
+                              ? std::chrono::steady_clock::now() +
+                                    std::chrono::microseconds(*timeout_microseconds)
+                              : std::chrono::steady_clock::time_point::max();
+    while (!available()) {
+      const auto remaining = deadline - std::chrono::steady_clock::now();
+      if (remaining <= std::chrono::steady_clock::duration::zero())
+        break;
+      semaphore->changed.wait_for(lock, std::min(
+          remaining, std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                         std::chrono::milliseconds(1))));
+    }
+    const auto acquired = available();
+#else
+    bool acquired = true;
     if (!timeout_microseconds.has_value()) {
       semaphore->changed.wait(lock, available);
     } else {
-      if (!semaphore->changed.wait_for(
-              lock, std::chrono::microseconds(*timeout_microseconds),
-              available)) {
-        remove_waiter();
-        state.gpr[2] = wait_timeout;
-        lock.unlock();
-        semaphore->changed.notify_all();
-        return;
-      }
+      acquired = semaphore->changed.wait_for(
+          lock, std::chrono::microseconds(*timeout_microseconds), available);
     }
-    if (!implementation.exit_requested) {
+#endif
+    if (!acquired) {
       remove_waiter();
+      state.gpr[2] = wait_timeout;
+      lock.unlock();
+      semaphore->changed.notify_all();
+      return;
+    }
+    remove_waiter();
+    if (!implementation.exit_requested)
       semaphore->count -= requested;
-    } else {
-      remove_waiter();
-    }
+    remaining_count = semaphore->count;
     lock.unlock();
     if (queued) semaphore->changed.notify_all();
   }
   if (log_wait) {
     std::fprintf(stderr,
                  "[psprism:sema] acquired thread=%d uid=%u count=%d\n",
-                 current_thread_id, state.gpr[4], semaphore->count);
+                 current_thread_id, state.gpr[4], remaining_count);
   }
   state.gpr[2] = 0;
   return;
