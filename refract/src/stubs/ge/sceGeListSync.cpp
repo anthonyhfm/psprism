@@ -7,7 +7,7 @@ void sceGeListSync(Implementation& implementation, psprecomp::State& state) {
     state.gpr[2] = 0x80000107U;
     return;
   }
-  if (implementation.ge_scheduler.find(list_id) == nullptr) {
+  if (!implementation.ge_scheduler.was_enqueued(list_id)) {
     state.gpr[2] = 0x80000100U;
     return;
   }

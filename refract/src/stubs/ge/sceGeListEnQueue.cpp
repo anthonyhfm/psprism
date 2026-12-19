@@ -23,7 +23,7 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
     }
     implementation.ge_scheduler.begin(list_id);
     auto& list = *queued_list;
-    auto call_stack = std::move(list.call_stack);
+    auto& call_stack = list.call_stack;
     call_stack.reserve(64U);
     std::unordered_map<TextureKey, DecodedTexture, TextureKeyHash>
         texture_cache;
@@ -40,7 +40,6 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
     std::uint32_t last_render_target{};
     bool ended{};
     bool stalled{};
-    bool failed{};
     // CALLed display-list fragments count toward this guard as well. Large
     // games can legitimately execute well beyond 64K words before END.
     constexpr std::uint32_t max_ge_command_words = 1U << 20U;
@@ -53,10 +52,7 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
       }
       const auto* pointer =
           psprecomp::mapped_address(state, program_counter, 4U);
-      if (pointer == nullptr) {
-        failed = true;
-        break;
-      }
+      if (pointer == nullptr) break;
       std::uint32_t instruction{};
       std::memcpy(&instruction, pointer, sizeof(instruction));
       const auto decoded = ge::Interpreter::accept(
@@ -1018,7 +1014,6 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
       }
       program_counter = next;
     }
-    if (!ended && !stalled) failed = true;
     if (implementation.verbose && submission < 8U) {
       std::fprintf(stderr,
                    "[psprism:ge] list=%u address=%08x stall=%08x words=%u "
@@ -1037,18 +1032,11 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
       }
       std::fputc('\n', stderr);
     }
-    list.program_counter = program_counter;
-    list.stall_address = stall_address;
-    list.call_stack = std::move(call_stack);
-    if (ended)
-      implementation.ge_scheduler.finish(list_id, program_counter,
-                                         ge::ListState::completed);
-    else if (failed)
-      implementation.ge_scheduler.finish(list_id, program_counter,
-                                         ge::ListState::error);
-    else if (stalled)
+    if (stalled)
       implementation.ge_scheduler.stall(list_id, program_counter,
                                         stall_address);
+    else
+      implementation.ge_scheduler.finish(list_id);
     implementation.ge_backend->end_frame();
     if (ended)
       implementation.ge_backend->present_frame();

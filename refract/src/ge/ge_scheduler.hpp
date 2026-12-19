@@ -13,9 +13,6 @@ enum class ListState : std::uint8_t {
   running,
   stalled,
   paused,
-  completed,
-  cancelled,
-  error,
 };
 
 enum class ListStatus : std::uint32_t {
@@ -86,19 +83,18 @@ public:
     }
   }
 
-  void finish(int id, std::uint32_t program_counter, ListState state) {
-    if (auto* list = find(id)) {
-      list->program_counter = program_counter;
-      list->state = state;
-    }
+  // IDs are consecutive until reset. ListSync can recognize a finished ID
+  // without keeping its display list and reserved CALL stack alive.
+  bool was_enqueued(int id) const { return id > 0 && id < next_id_; }
+
+  void finish(int id) {
+    lists_.erase(id);
     queue_.erase(std::remove(queue_.begin(), queue_.end(), id), queue_.end());
   }
 
   bool update_stall(int id, std::uint32_t address) {
     auto* list = find(id);
-    if (list == nullptr || list->state == ListState::completed ||
-        list->state == ListState::cancelled || list->state == ListState::error)
-      return false;
+    if (list == nullptr) return false;
     list->stall_address = address;
     if (list->state == ListState::stalled &&
         list->program_counter != address)
@@ -116,9 +112,7 @@ public:
                           list->state == ListState::queued))
         current = id;
       if (mode == 0U && id != current) continue;
-      if (list->state != ListState::completed &&
-          list->state != ListState::cancelled)
-        list->state = ListState::paused;
+      list->state = ListState::paused;
       if (mode == 0U) break;
     }
     return current;
@@ -143,9 +137,6 @@ public:
     case ListState::running: return ListStatus::drawing;
     case ListState::stalled: return ListStatus::stalled;
     case ListState::paused: return ListStatus::paused;
-    case ListState::completed:
-    case ListState::cancelled:
-    case ListState::error: return ListStatus::completed;
     }
     return ListStatus::completed;
   }

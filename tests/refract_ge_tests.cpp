@@ -214,8 +214,33 @@ int ge_component_tests() {
   CHECK(scheduler.break_lists(0U) == head);
   CHECK(scheduler.status(head) == refract::ge::ListStatus::paused);
   CHECK(scheduler.continue_lists() == head);
-  scheduler.finish(head, 0x2010U, refract::ge::ListState::completed);
+  scheduler.finish(head);
+  CHECK(scheduler.find(head) == nullptr);
+  CHECK(scheduler.was_enqueued(head));
   CHECK(scheduler.status(head) == refract::ge::ListStatus::completed);
+  CHECK(!scheduler.update_stall(head, 0U));
+  CHECK(!scheduler.was_enqueued(0));
+  CHECK(!scheduler.was_enqueued(head + 1));
+
+  // A stalled list can outlive thousands of unrelated completed lists.
+  scheduler.stall(tail, 0x1010U, 0x1010U);
+  CHECK(scheduler.find(tail) != nullptr);
+  scheduler.find(tail)->call_stack.push_back({0x1008U, 0xabcU});
+  for (int i = 0; i < 32768; ++i) {
+    const auto id = scheduler.enqueue(0x2000U, 0U, 0U, true);
+    CHECK(scheduler.find(id) != nullptr);
+    scheduler.find(id)->call_stack.reserve(64);
+    scheduler.finish(id);
+    CHECK(scheduler.find(id) == nullptr);
+  }
+  CHECK(scheduler.draw_status() == refract::ge::ListStatus::stalled);
+  CHECK(scheduler.find(tail) != nullptr);
+  CHECK(scheduler.find(tail)->call_stack.size() == 1U);
+  CHECK(scheduler.find(tail)->call_stack.front().return_address == 0x1008U);
+  CHECK(scheduler.was_enqueued(head));
+  scheduler.reset();
+  CHECK(!scheduler.was_enqueued(head));
+  CHECK(!scheduler.busy());
 
   refract::ge::Trace trace;
   trace.set_enabled(true);
@@ -677,6 +702,9 @@ int main() {
   state.gpr[5] = 1U;
   refract::pspsdk::sceGeListSync(state);
   CHECK(state.gpr[2] == 0U);
+  state.gpr[4] = list_id + 1U;
+  refract::pspsdk::sceGeListSync(state);
+  CHECK(state.gpr[2] == 0x80000100U);
   state.gpr[4] = 1U;
   refract::pspsdk::sceGeDrawSync(state);
   CHECK(state.gpr[2] == 0U);
