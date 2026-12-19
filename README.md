@@ -38,7 +38,13 @@ make -j6 psprism
 build/bin/psprism compile /path/to/Daxter.iso --backend n3ds -o build/daxter
 ```
 
-Copy the resulting `daxter` directory to `3ds/` on the SD card or Azahar's virtual SD card. In Azahar, enable **New 3DS** and open `daxter.3dsx`. START + SELECT exits the game. The port emits ARM11 instructions and compiles instruction-specific C++ lowerings with devkitARM. The PICA200 renderer, title compatibility, and performance on hardware are experimental.
+Copy the resulting `daxter` directory to `3ds/` on the SD card or Azahar's virtual SD card. Use the [touchscreen](src/native/README.md#touchscreen) for save slots, messages and text input. START + SELECT exits the game. For Azahar on macOS, launch the app with a separate New 3DS profile that shares your SD card.
+
+```sh
+python3 tools/run_azahar.py build/daxter/daxter.3dsx
+```
+
+Daxter averaged **29.77 FPS** in [Westside Hotel gameplay](src/native/n3ds-performance.md) with HLE audio, PICA200 vertex processing, 300% emulated CPU clock and 100% game speed. An earlier run at Azahar's default 100% CPU clock without audio averaged 13.83 FPS. Physical hardware is unverified.
 
 For PSMF video, point `PSPRISM_3DS_FFMPEG` at a static ARMv6K FFmpeg install with H.264 decoding. See [the ARM11 build notes](src/native/README.md#new-nintendo-3ds).
 
