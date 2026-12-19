@@ -1364,6 +1364,11 @@ void Runtime::configure(std::uint8_t* memory, std::size_t size,
           std::filesystem::current_path() / ".refract" / "ms0";
     }
   }
+#ifdef __3DS__
+  const auto game_dir = configuration.disc_root.parent_path();
+  host::n3ds::set_azahar_hle_audio(
+      std::filesystem::is_regular_file(game_dir / "azahar-hle-audio"));
+#endif
   std::filesystem::create_directories(configuration.writable_root);
   implementation_->configuration = std::move(configuration);
   implementation_->current_directory = implementation_->configuration.disc_root;

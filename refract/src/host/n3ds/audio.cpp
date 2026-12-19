@@ -16,6 +16,7 @@ struct Output {
   std::mutex mutex;
   std::atomic<bool> ready{};
   bool attempted{};
+  bool azahar_hle{};
   std::int16_t *samples{};
   std::array<ndspWaveBuf, 3> buffers{};
 };
@@ -39,7 +40,24 @@ bool initialize() {
   if (output.attempted)
     return output.ready.load();
   output.attempted = true;
-  const auto status = ndspInit();
+  auto status = ndspInit();
+  // Azahar's high-level mixer implements the DSP in software. libctru
+  // still needs a component buffer. Only opt in on Azahar, and only if
+  // the normal DSP component was missing.
+  constexpr auto missing =
+      MAKERESULT(RL_PERMANENT, RS_NOTFOUND, RM_DSP, RD_NOT_FOUND);
+  constexpr u32 emulator_info = 0x20000;
+  constexpr s64 azahar_id = 2;
+  s64 emulator = 0;
+  if (output.azahar_hle && status == missing &&
+      R_SUCCEEDED(svcGetSystemInfo(&emulator, emulator_info, 0)) &&
+      emulator == azahar_id) {
+    static constexpr u32 empty_component = 0;
+    ndspUseComponent(&empty_component, sizeof(empty_component), 0xff, 0xff);
+    status = ndspInit();
+    if (R_SUCCEEDED(status))
+      std::fprintf(stderr, "[psprism:audio] Azahar HLE mixer active\n");
+  }
   if (R_FAILED(status)) {
     std::fprintf(stderr, "NDSP initialization unavailable (%08lx)\n",
                  static_cast<unsigned long>(status));
@@ -71,6 +89,11 @@ bool initialize() {
   return true;
 }
 } // namespace
+
+void n3ds::set_azahar_hle_audio(bool enabled) {
+  std::lock_guard lock(output.mutex);
+  output.azahar_hle = enabled;
+}
 
 bool submit_audio(const std::int16_t *samples, std::uint32_t frames,
                   std::uint32_t channel, bool blocking, std::uint32_t rate) {

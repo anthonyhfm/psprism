@@ -571,15 +571,6 @@ inline bool write_u32(psprecomp::State& state, std::uint32_t address,
   return true;
 }
 
-inline std::uint32_t read_guest_u32(psprecomp::State& state,
-                                    std::uint32_t address) {
-  std::uint32_t value{};
-  if (const auto* input =
-          psprecomp::mapped_address(state, address, sizeof(value)))
-    std::memcpy(&value, input, sizeof(value));
-  return value;
-}
-
 inline std::uint32_t set_data(psprecomp::State& state, int id,
                               std::uint32_t address, std::uint32_t size) {
   const auto decoder = get(id);

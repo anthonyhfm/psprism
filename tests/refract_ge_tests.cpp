@@ -292,6 +292,65 @@ int ge_component_tests() {
   return 0;
 }
 
+int atrac_stream_test(psprecomp::State state) {
+  // Four ATRAC3+ frames, with only the first three in the initial buffer.
+  constexpr std::uint32_t block = 744U;
+  constexpr std::array<std::uint32_t, 11> header{
+      0x46464952U, 36U + 4U * block, 0x45564157U, 0x20746d66U, 16U,
+      0x0002fffeU, 44100U, 16016U, block, 0x61746164U, 4U * block};
+  const auto buffer = state.memory_base + 0x20000U;
+  const auto stack = state.memory_base + 0x22000U;
+  std::memcpy(state.memory + (buffer - state.memory_base), header.data(),
+              sizeof(header));
+  // Each test packet has a start bit and an immediate end marker.
+  for (unsigned i = 0; i < 3; ++i)
+    psprecomp::store8(state, buffer + sizeof(header) + i * block, 0x60U);
+  state.gpr[4] = buffer;
+  state.gpr[5] = sizeof(header) + 3U * block;
+  refract::pspsdk::sceAtracSetDataAndGetID(state);
+  const auto id = state.gpr[2];
+  CHECK(id < 6U);
+
+  // The caller uses $t0 for outRemainFrame and refills below half capacity.
+  const auto decoy = stack + 64U;
+  psprecomp::store32(state, stack + 16U, decoy);
+  psprecomp::store32(state, decoy, 0xdeadbeefU);
+  state.gpr[29] = stack;
+  state.gpr[4] = id;
+  for (auto remaining : {2U, 1U, 0xffffffffU, 0xffffffffU}) {
+    state.gpr[5] = state.memory_base + 0x24000U;
+    state.gpr[6] = stack + 40U;
+    state.gpr[7] = stack + 32U;
+    state.gpr[8] = stack + 36U;
+    psprecomp::store32(state, stack + 36U, 0xcafef00dU);
+    refract::pspsdk::sceAtracDecodeData(state);
+    CHECK(state.gpr[2] == 0U);
+    CHECK(psprecomp::load32(state, stack + 40U) > 0U);
+    CHECK(psprecomp::load32(state, stack + 36U) == remaining);
+    CHECK(psprecomp::load32(state, decoy) == 0xdeadbeefU);
+    if (remaining != 1U) continue;
+
+    // The fourth packet wraps to the start of the guest buffer. Both
+    // subsequent decodes should report that all data is now in memory.
+    state.gpr[5] = stack + 44U;
+    state.gpr[6] = stack + 48U;
+    state.gpr[7] = stack + 52U;
+    refract::pspsdk::sceAtracGetStreamDataInfo(state);
+    CHECK(state.gpr[2] == 0U);
+    CHECK(psprecomp::load32(state, stack + 44U) == buffer);
+    CHECK(psprecomp::load32(state, stack + 48U) == block);
+    CHECK(psprecomp::load32(state, stack + 52U) == sizeof(header) + 3U * block);
+    std::memset(state.memory + (buffer - state.memory_base), 0, block);
+    psprecomp::store8(state, buffer, 0x60U);
+    state.gpr[5] = block;
+    refract::pspsdk::sceAtracAddStreamData(state);
+    CHECK(state.gpr[2] == 0U);
+  }
+  refract::pspsdk::sceAtracReleaseAtracID(state);
+  CHECK(state.gpr[2] == 0U);
+  return 0;
+}
+
 } // namespace
 
 namespace refract::host {
@@ -455,6 +514,7 @@ int main() {
   CHECK(psprecomp::load32(state, memory_stick_status) == 1U);
   CHECK(psprecomp::load32(state, stack_decoy_status) == 0U);
   state.gpr[29] = 0U;
+  CHECK(atrac_stream_test(state) == 0);
 
   auto sliced_state = state;
   sliced_state.pc = sliced_execution_address;

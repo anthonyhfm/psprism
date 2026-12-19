@@ -2,7 +2,6 @@
 
 void sceAtracDecodeData(Implementation& implementation, psprecomp::State& state) {
 #if !defined(__PSP__)
-  static_cast<void>(implementation);
   const auto decoder = atrac_state::get(static_cast<int>(state.gpr[4]));
   if (decoder == nullptr) {
     state.gpr[2] = atrac_state::invalid_id;
@@ -44,13 +43,9 @@ void sceAtracDecodeData(Implementation& implementation, psprecomp::State& state)
   }
   atrac_state::write_u32(state, state.gpr[6], sample_count);
   atrac_state::write_u32(state, state.gpr[7], reached_end ? 1U : 0U);
-  const auto remain_pointer =
-      atrac_state::read_guest_u32(state, state.gpr[29] + 0x10U);
-  atrac_state::write_u32(state, remain_pointer, remain);
-  state.gpr[2] = result == atrac_state::all_data_decoded
-                     ? atrac_state::all_data_decoded
-                     : result;
-  return;
+  // PSP imports pass the fifth argument (outRemainFrame) in $t0.
+  atrac_state::write_u32(state, state.gpr[8], remain);
+  state.gpr[2] = result;
 #else
   (void)implementation;
   state.gpr[2] = unimplemented;

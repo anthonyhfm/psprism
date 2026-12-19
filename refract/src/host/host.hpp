@@ -14,6 +14,12 @@
 
 namespace refract::host {
 
+#ifdef __3DS__
+namespace n3ds {
+void set_azahar_hle_audio(bool enabled);
+}
+#endif
+
 constexpr std::uint32_t audio_master_clock_sample_rate = 44100U;
 
 constexpr float normalized_viewport_depth(float screen_depth) {
