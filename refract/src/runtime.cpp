@@ -545,6 +545,18 @@ std::string fixed_string(const std::uint8_t* value, std::size_t size) {
                                     : static_cast<std::size_t>(end - value));
 }
 
+bool savedata_component(std::string_view value) {
+  return !value.empty() && value != "." && value != ".." &&
+         value.find_first_of("/\\") == std::string_view::npos;
+}
+
+bool savedata_slot(std::string_view name, bool full_name = false) {
+  // LISTALLDELETE can enumerate the full gameName + saveName directory.
+  // Never offer a truncated name or an unfinished write as a separate slot.
+  return name.size() <= (full_name ? 33U : 20U) && savedata_component(name) &&
+         !name.ends_with(".refract.tmp") && !name.ends_with(".refract.backup");
+}
+
 std::u16string guest_utf16(psprecomp::State& state, std::uint32_t address,
                            std::size_t maximum = 4096U) {
   std::u16string result;
@@ -828,6 +840,8 @@ struct Runtime::Implementation {
   bool savedata_operation_complete{};
   std::uint64_t savedata_dialog_id{};
   bool savedata_dialog_presented{};
+  std::string savedata_game;
+  std::uint32_t savedata_mode{};
   std::vector<std::string> savedata_names;
   std::atomic<std::uint32_t> message_dialog_status{};
   std::uint32_t message_dialog_parameters{};

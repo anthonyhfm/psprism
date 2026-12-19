@@ -2,6 +2,7 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
 #if !defined(__PSP__)
   if (implementation.savedata_status == 2U &&
       !implementation.savedata_operation_complete) {
+    std::string selected;
     if (implementation.savedata_dialog_presented) {
       const auto result = host::poll_dialog_result(
           implementation.savedata_dialog_id);
@@ -11,7 +12,11 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
       }
       if (auto* parameters = psprecomp::mapped_address(
               state, implementation.savedata_parameters, 128U)) {
-        if (result->cancelled) {
+        if (result->cancelled || !result->affirmative ||
+            fixed_string(parameters + 60U, 13U) != implementation.savedata_game ||
+            psprecomp::load32(state, implementation.savedata_parameters + 48U) !=
+                implementation.savedata_mode ||
+            result->selected_item >= implementation.savedata_names.size()) {
           std::memcpy(parameters + 28U, &utility_cancelled,
                       sizeof(utility_cancelled));
           implementation.savedata_operation_complete = true;
@@ -19,13 +24,10 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
           state.gpr[2] = 0U;
           return;
         }
-        if (result->selected_item < implementation.savedata_names.size()) {
-          std::memset(parameters + 76U, 0, 20U);
-          const auto& selected = implementation.savedata_names[
-              result->selected_item];
-          std::memcpy(parameters + 76U, selected.data(),
-                      std::min<std::size_t>(selected.size(), 19U));
-        }
+        selected = implementation.savedata_names[result->selected_item];
+        std::memset(parameters + 76U, 0, 20U);
+        if (selected.size() <= 20U)
+          std::memcpy(parameters + 76U, selected.data(), selected.size());
       }
     }
     implementation.savedata_operation_complete = true;
@@ -37,24 +39,18 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
       std::uint32_t mode{};
       std::memcpy(&mode, parameters + 48U, sizeof(mode));
       char game_name[14]{};
-      char save_name[21]{};
       char file_name[14]{};
       std::memcpy(game_name, parameters + 60U, 13U);
-      std::memcpy(save_name, parameters + 76U, 20U);
+      const auto save_name = implementation.savedata_dialog_presented
+                                 ? selected : fixed_string(parameters + 76U, 20U);
       std::memcpy(file_name, parameters + 100U, 13U);
-      const auto safe_component = [](const char* value) {
-        return value[0] != '\0' && std::strcmp(value, ".") != 0 &&
-               std::strcmp(value, "..") != 0 &&
-               std::strchr(value, '/') == nullptr &&
-               std::strchr(value, '\\') == nullptr;
-      };
       const auto save_directory =
           implementation.configuration.writable_root / "PSP" / "SAVEDATA" /
           (std::string(game_name) + save_name);
       const auto save_file = save_directory / file_name;
-      const bool valid_directory = safe_component(game_name) &&
-                                   safe_component(save_name);
-      const bool valid_path = valid_directory && safe_component(file_name);
+      const bool valid_directory = savedata_component(game_name) &&
+                                   savedata_slot(save_name);
+      const bool valid_path = valid_directory && savedata_component(file_name);
       const bool load_mode = mode == 0U || mode == 2U || mode == 4U ||
                              mode == 15U || mode == 16U;
       const bool save_mode = mode == 1U || mode == 3U || mode == 5U ||
@@ -164,6 +160,7 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
             std::ofstream asset(std::filesystem::path(staging) / destination,
                                 std::ios::binary | std::ios::trunc);
             asset.write(reinterpret_cast<const char*>(bytes), size);
+            asset.close();
             return static_cast<bool>(asset);
           };
           const bool assets_ok =
@@ -188,43 +185,43 @@ void sceUtilitySavedataUpdate(Implementation& implementation, psprecomp::State& 
                         sizeof(access_error));
             std::filesystem::remove_all(staging, directory_error);
           } else {
-            std::filesystem::remove_all(backup, directory_error);
-            directory_error.clear();
             const bool had_existing =
                 std::filesystem::exists(save_directory, directory_error);
-            if (had_existing)
-              std::filesystem::rename(save_directory, backup,
-                                      directory_error);
-            if (!directory_error)
-              std::filesystem::rename(staging, save_directory,
-                                      directory_error);
+            if (had_existing && !directory_error) {
+              std::filesystem::remove_all(backup, directory_error);
+              if (!directory_error)
+                std::filesystem::rename(save_directory, backup, directory_error);
+            }
+            if (!directory_error) {
+              std::filesystem::rename(staging, save_directory, directory_error);
+              // Only roll back a move which actually succeeded. A failed
+              // first rename leaves the original in place.
+              if (directory_error && had_existing) {
+                std::error_code rollback_error;
+                std::filesystem::rename(backup, save_directory, rollback_error);
+              }
+            }
             if (directory_error) {
-              std::error_code rollback_error;
-              std::filesystem::remove_all(save_directory, rollback_error);
-              if (had_existing)
-                std::filesystem::rename(backup, save_directory,
-                                        rollback_error);
               const std::uint32_t access_error = 0x80110385U;
               std::memcpy(parameters + 28U, &access_error,
                           sizeof(access_error));
-            } else {
+              std::filesystem::remove_all(staging, directory_error);
+            } else if (had_existing) {
               std::filesystem::remove_all(backup, directory_error);
             }
           }
         }
       } else if (delete_mode) {
         std::error_code delete_error;
-        if (mode == 7U) {
-          const auto save_root = implementation.configuration.writable_root /
-                                 "PSP" / "SAVEDATA";
-          for (const auto& selected : implementation.savedata_names)
-            std::filesystem::remove_all(
-                save_root / (std::string(game_name) + selected),
-                delete_error);
-        } else if (valid_directory) {
+        // LISTDELETE and LISTALLDELETE return one selection. The other
+        // entries are candidates for the UI, never additional targets.
+        const bool all_games = mode == 7U && game_name[0] == '\0' &&
+            savedata_slot(selected, true) &&
+            std::filesystem::is_regular_file(save_directory / "PARAM.SFO",
+                                             delete_error);
+        if (valid_directory || all_games)
           std::filesystem::remove_all(save_directory, delete_error);
-        }
-        if (delete_error) {
+        if ((!valid_directory && !all_games) || delete_error) {
           const std::uint32_t access_error = 0x80110385U;
           std::memcpy(parameters + 28U, &access_error,
                       sizeof(access_error));

@@ -62,6 +62,8 @@ std::atomic<std::uint32_t> alarm_callback_count{};
 std::atomic<std::uint32_t> alarm_callback_argument{};
 std::atomic<std::uint32_t> vblank_callback_count{};
 std::atomic<std::uint32_t> vblank_callback_argument{};
+std::optional<refract::host::DialogModel> active_dialog;
+std::optional<refract::host::DialogResult> dialog_answer;
 
 void reset_capture() {
   building_primitives.clear();
@@ -471,6 +473,175 @@ int atrac_stream_test(psprecomp::State state) {
   return 0;
 }
 
+int savedata_dialog_test(psprecomp::State state,
+                         const std::filesystem::path& stick) {
+  namespace fs = std::filesystem;
+  using namespace refract::pspsdk;
+  const auto root = stick / "PSP" / "SAVEDATA";
+  constexpr auto long_name = "OTHER01234567890123456789";
+  for (const auto* name : {"GAMEC", "GAMEA", "GAMEB", long_name,
+                           "GAMEA.refract.tmp", "GAMEB.refract.backup"}) {
+    CHECK(fs::create_directories(root / name));
+    std::ofstream(root / name / "PARAM.SFO");
+    std::ofstream(root / name / "SLOT.BIN") << name;
+  }
+  CHECK(fs::create_directory(root / "UNRELATED"));
+  const auto intact = [&](const char* name) {
+    std::string contents;
+    std::ifstream(root / name / "SLOT.BIN") >> contents;
+    return contents == name;
+  };
+  const auto address = state.memory_base + 0x24000U;
+  auto* parameters = state.memory + (address - state.memory_base);
+  const auto begin = [&](const char* game, unsigned mode = 7U,
+                         unsigned focus = 0U) {
+    std::memset(parameters, 0, 1536U);
+    psprecomp::store32(state, address, 1536U);
+    psprecomp::store32(state, address + 48U, mode);
+    std::memcpy(parameters + 60U, game, std::strlen(game));
+    if (mode == 4U || mode == 6U) {
+      const char names[][20] = {"Z", "C", "A", "D", ""};
+      std::memcpy(parameters + 1536U, names, sizeof(names));
+      psprecomp::store32(state, address + 96U, address + 1536U);
+      psprecomp::store32(state, address + 1480U, focus);
+    }
+    if (mode == 3U) {
+      parameters[76] = 'A';
+      std::memcpy(parameters + 100U, "SLOT.BIN", 8U);
+      psprecomp::store32(state, address + 116U, address + 100U);
+      psprecomp::store32(state, address + 124U, 8U);
+      // Invalid icon data must abort an overwrite before changing the slot.
+      psprecomp::store32(state, address + 1412U, 0xffffffffU);
+      psprecomp::store32(state, address + 1420U, 1U);
+    }
+    state.gpr[4] = address;
+    sceUtilitySavedataInitStart(state);
+    CHECK(state.gpr[2] == 0U && active_dialog);
+    sceUtilitySavedataGetStatus(state);
+    CHECK(state.gpr[2] == 1U);
+    sceUtilitySavedataUpdate(state);
+    sceUtilitySavedataGetStatus(state);
+    CHECK(state.gpr[2] == 2U);
+    return 0;
+  };
+  const auto answer = [&](std::size_t slot, bool cancel, std::uint32_t result) {
+    dialog_answer = refract::host::DialogResult{active_dialog->id, cancel,
+                                                true, slot, {}};
+    sceUtilitySavedataUpdate(state);
+    CHECK(psprecomp::load32(state, address + 28U) == result);
+    sceUtilitySavedataGetStatus(state);
+    CHECK(state.gpr[2] == 3U);
+    sceUtilitySavedataShutdownStart(state);
+    CHECK(!active_dialog);
+    sceUtilitySavedataGetStatus(state);
+    CHECK(state.gpr[2] == 4U);
+    return 0;
+  };
+
+  for (unsigned focus = 5; focus <= 8; ++focus) {
+    constexpr unsigned expected[]{1, 2, 0, 3};
+    CHECK(begin("GAME", 4U, focus) == 0);
+    CHECK(active_dialog->items.size() == 4U);
+    CHECK(active_dialog->selected_item == expected[focus - 5U]);
+    CHECK(answer(0, true, 0x80110302U) == 0);
+  }
+  CHECK(begin("") == 0);
+  CHECK(active_dialog->kind == refract::host::DialogKind::savedata_delete);
+  CHECK(active_dialog->items.size() == 4U);
+  CHECK(active_dialog->items[1].title == "GAMEB");
+  CHECK(answer(1, true, 0x80110302U) == 0);
+  CHECK(begin("GAME") == 0);
+  CHECK(active_dialog->items.size() == 3U);
+  CHECK(answer(3, false, 0x80110302U) == 0);
+  // An unrelated game ID or mode supplied after presentation cannot
+  // redirect a selection made against the original list.
+  CHECK(begin("GAME") == 0);
+  parameters[60] = 'X';
+  CHECK(answer(1, false, 0x80110302U) == 0);
+  CHECK(begin("GAME", 4U) == 0);
+  psprecomp::store32(state, address + 48U, 6U);
+  CHECK(answer(1, false, 0x80110302U) == 0);
+  CHECK(begin("GAME", 3U) == 0);
+  CHECK(answer(0, false, 0x80110385U) == 0);
+  CHECK(intact("GAMEA") && intact("GAMEB") && intact("GAMEC"));
+  CHECK(begin("") == 0);
+  CHECK(answer(1, false, 0U) == 0);
+  CHECK(!fs::exists(root / "GAMEB"));
+  CHECK(intact("GAMEA") && intact("GAMEC") && intact(long_name));
+  CHECK(intact("GAMEB.refract.backup"));
+  CHECK(begin("") == 0);
+  CHECK(answer(2, false, 0U) == 0);
+  CHECK(!fs::exists(root / long_name));
+  CHECK(begin("GAME") == 0);
+  CHECK(answer(1, false, 0U) == 0);
+  CHECK(parameters[76] == 'C' && parameters[77] == 0);
+  CHECK(!fs::exists(root / "GAMEC") && intact("GAMEA"));
+  CHECK(begin("GAME", 6U) == 0);
+  CHECK(!active_dialog->items[2].empty);
+  CHECK(answer(2, false, 0U) == 0);
+  CHECK(parameters[76] == 'A' && !fs::exists(root / "GAMEA"));
+  CHECK(begin("") == 0);
+  CHECK(active_dialog->items.empty());
+  CHECK(answer(0, false, 0x80110302U) == 0);
+  CHECK(fs::exists(root / "UNRELATED"));
+  return 0;
+}
+
+int utility_input_test(psprecomp::State state) {
+  using namespace refract::pspsdk;
+  const auto base = state.memory_base + 0x26000U;
+  auto* bytes = state.memory + (base - state.memory_base);
+  std::memset(bytes, 0, 1024U);
+  const auto field = base + 64U;
+  const auto output = base + 128U;
+  psprecomp::store32(state, base, 64U);
+  psprecomp::store32(state, base + 4U, 4U); // German
+  psprecomp::store32(state, base + 8U, 1U); // Cross confirms
+  psprecomp::store32(state, base + 48U, 1U);
+  psprecomp::store32(state, base + 52U, field);
+  psprecomp::store32(state, field + 16U, 1U); // Digits
+  psprecomp::store32(state, field + 36U, 4U); // Includes a terminator
+  psprecomp::store32(state, field + 40U, output);
+  psprecomp::store32(state, output + 8U, 0x11223344U);
+  state.gpr[4] = base;
+  sceUtilityOskInitStart(state);
+  CHECK(active_dialog && active_dialog->kind == refract::host::DialogKind::osk);
+  CHECK(active_dialog->title == "Texteingabe" && active_dialog->confirm_with_cross);
+  CHECK(active_dialog->fields.size() == 1U);
+  CHECK(active_dialog->fields[0].input_type == 1U);
+  CHECK(active_dialog->fields[0].limit == 3U);
+  sceUtilityOskGetStatus(state);
+  dialog_answer = refract::host::DialogResult{active_dialog->id, false,
+                                              true, 0, {u"123"}};
+  sceUtilityOskUpdate(state);
+  CHECK(std::memcmp(bytes + 128U, u"123", 8U) == 0);
+  CHECK(psprecomp::load32(state, output + 8U) == 0x11223344U);
+  CHECK(psprecomp::load32(state, field + 44U) == 2U);
+  sceUtilityOskShutdownStart(state);
+  sceUtilityOskGetStatus(state);
+  CHECK(state.gpr[2] == 4U && !active_dialog);
+
+  std::memset(bytes, 0, 580U);
+  psprecomp::store32(state, base, 580U);
+  psprecomp::store32(state, base + 52U, 1U);
+  psprecomp::store32(state, base + 572U, 0x110U); // Yes/no, default no
+  std::memcpy(bytes + 60U, "Continue?", 10U);
+  state.gpr[4] = base;
+  sceUtilityMsgDialogInitStart(state);
+  CHECK(active_dialog && active_dialog->message == "Continue?");
+  CHECK(active_dialog->yes_no && active_dialog->default_no);
+  sceUtilityMsgDialogGetStatus(state);
+  dialog_answer = refract::host::DialogResult{active_dialog->id, false,
+                                              false, 0, {}};
+  sceUtilityMsgDialogUpdate(state);
+  CHECK(psprecomp::load32(state, base + 576U) == 2U);
+  CHECK(psprecomp::load32(state, base + 28U) == 0U);
+  sceUtilityMsgDialogShutdownStart(state);
+  sceUtilityMsgDialogGetStatus(state);
+  CHECK(state.gpr[2] == 4U && !active_dialog);
+  return 0;
+}
+
 } // namespace
 
 namespace refract::host {
@@ -538,12 +709,18 @@ void submit_ge_primitive(std::uint32_t type,
 }
 
 ControllerState controller_state() { return {}; }
-void present_dialog(DialogModel) {}
-std::optional<DialogResult> poll_dialog_result(std::uint64_t) {
-  return std::nullopt;
+void present_dialog(DialogModel model) {
+  active_dialog = std::move(model);
+  dialog_answer.reset();
 }
-void dismiss_dialog(std::uint64_t) {}
-bool dialog_visible() { return false; }
+std::optional<DialogResult> poll_dialog_result(std::uint64_t id) {
+  if (!dialog_answer || dialog_answer->id != id) return std::nullopt;
+  return std::exchange(dialog_answer, {});
+}
+void dismiss_dialog(std::uint64_t id) {
+  if (active_dialog && active_dialog->id == id) active_dialog.reset();
+}
+bool dialog_visible() { return active_dialog.has_value(); }
 
 } // namespace refract::host
 
@@ -569,7 +746,11 @@ int main() {
   std::atomic<std::uint32_t> execution_slices{};
   refract::Configuration configuration;
   configuration.disc_root = std::filesystem::temp_directory_path();
-  configuration.writable_root = std::filesystem::temp_directory_path();
+  const auto stick = std::filesystem::temp_directory_path() /
+      ("refract-stick-" + std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  CHECK(std::filesystem::create_directory(stick));
+  configuration.writable_root = stick;
   configuration.guest_executor = [&](psprecomp::State& guest_state) {
     if (guest_state.pc == sliced_execution_address) {
       guest_state.stop_reason = ++execution_slices < 3U
@@ -635,6 +816,8 @@ int main() {
   CHECK(psprecomp::load32(state, stack_decoy_status) == 0U);
   state.gpr[29] = 0U;
   CHECK(atrac_stream_test(state) == 0);
+  CHECK(savedata_dialog_test(state, stick) == 0);
+  CHECK(utility_input_test(state) == 0);
 
   auto sliced_state = state;
   sliced_state.pc = sliced_execution_address;
@@ -1314,7 +1497,7 @@ int main() {
   CHECK(state.gpr[2] == 0U);
 
   // 4. sceIoOpenAsync, sceIoPollAsync non-destructive polling, sceIoWaitAsync
-  const auto test_io_dir = std::filesystem::temp_directory_path() / "test_async_io";
+  const auto test_io_dir = stick / "test_async_io";
   std::filesystem::create_directories(test_io_dir);
   const auto test_file_path = test_io_dir / "async_test.bin";
   {
@@ -1354,7 +1537,7 @@ int main() {
   state.gpr[4] = async_fd;
   refract::pspsdk::sceIoClose(state);
   CHECK(state.gpr[2] == 0U);
-  std::filesystem::remove_all(test_io_dir);
+  std::filesystem::remove_all(stick);
 
   // 5. umd0: path resolution bug test:
   const auto disc_root_path = std::filesystem::temp_directory_path() / "disc";

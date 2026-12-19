@@ -54,9 +54,9 @@ void sceUtilityOskInitStart(Implementation& implementation, psprecomp::State& st
     field.label = utf16_to_utf8(guest_utf16(state, description));
     field.text = guest_utf16(state, input,
                              std::min<std::uint32_t>(output_length, 4096U));
-    field.limit = std::min(output_limit,
-                           output_length == 0U ? output_limit
-                                              : output_length - 1U);
+    const auto capacity = output_length ? output_length - 1U : 0U;
+    field.limit = std::min({capacity, output_limit ? output_limit : capacity,
+                            std::uint32_t{4096}});
     field.input_type = input_type;
     dialog.fields.push_back(std::move(field));
   }

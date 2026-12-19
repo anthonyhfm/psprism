@@ -23,10 +23,12 @@ void sceUtilitySavedataInitStart(Implementation& implementation, psprecomp::Stat
   implementation.savedata_parameters = state.gpr[4];
   implementation.savedata_operation_complete = false;
   implementation.savedata_dialog_presented = false;
+  implementation.savedata_game = game_name;
+  implementation.savedata_mode = mode;
   implementation.savedata_names.clear();
   implementation.savedata_dialog_id = implementation.next_dialog_id++;
   implementation.savedata_status = 1U;
-  
+
   std::uint32_t name_list_address{};
   std::memcpy(&name_list_address, parameters + 96U,
               sizeof(name_list_address));
@@ -38,25 +40,34 @@ void sceUtilitySavedataInitStart(Implementation& implementation, psprecomp::Stat
       if (entry == nullptr) break;
       const auto value = fixed_string(entry, 20U);
       if (value.empty()) break;
-      implementation.savedata_names.push_back(value);
+      if (savedata_slot(value)) implementation.savedata_names.push_back(value);
     }
   }
-  if (implementation.savedata_names.empty() && save_name[0] != '\0')
+  if (implementation.savedata_names.empty() && savedata_slot(save_name))
     implementation.savedata_names.emplace_back(save_name);
-  
-  if (mode == 7U && implementation.savedata_names.empty()) {
+
+  const bool all_games = mode == 7U && game_name[0] == '\0';
+  if (mode == 7U && implementation.savedata_names.empty() &&
+      (all_games || savedata_component(game_name))) {
     const auto root = implementation.configuration.writable_root / "PSP" /
                       "SAVEDATA";
     std::error_code directory_error;
     for (const auto& entry :
          std::filesystem::directory_iterator(root, directory_error)) {
       const auto value = entry.path().filename().string();
-      if (entry.is_directory() && value.starts_with(game_name))
-        implementation.savedata_names.push_back(
-            value.substr(std::strlen(game_name)));
+      if (!value.starts_with(game_name) || !entry.is_directory(directory_error))
+        continue;
+      const auto slot = value.substr(std::strlen(game_name));
+      if (!savedata_slot(slot, all_games)) continue;
+      if (all_games && !std::filesystem::is_regular_file(
+                           entry.path() / "PARAM.SFO", directory_error))
+        continue;
+      implementation.savedata_names.push_back(slot);
     }
+    std::sort(implementation.savedata_names.begin(),
+              implementation.savedata_names.end());
   }
-  
+
   const bool interactive = mode >= 2U && mode <= 7U;
   if (interactive) {
     std::uint32_t language{};
@@ -76,13 +87,9 @@ void sceUtilitySavedataInitStart(Implementation& implementation, psprecomp::Stat
                    : dialog.kind == host::DialogKind::savedata_delete
                        ? text.remove
                        : text.save;
-    dialog.accept_label = dialog.kind == host::DialogKind::savedata_load
-                              ? text.load
-                          : dialog.kind == host::DialogKind::savedata_delete
-                              ? text.remove
-                              : text.save;
     dialog.cancel_label = text.back;
     dialog.confirm_with_cross = button_swap != 0U;
+    dialog.accept_label = dialog.title;
     const auto save_root = implementation.configuration.writable_root /
                            "PSP" / "SAVEDATA";
     for (const auto& entry_name : implementation.savedata_names) {
@@ -90,7 +97,8 @@ void sceUtilitySavedataInitStart(Implementation& implementation, psprecomp::Stat
       const auto directory =
           save_root / (std::string(game_name) + entry_name);
       std::error_code item_error;
-      item.empty = !std::filesystem::is_directory(directory, item_error);
+      item.empty = (!all_games && !savedata_component(game_name)) ||
+                   !std::filesystem::is_directory(directory, item_error);
       if (item.empty) {
         item.title = text.empty;
         item.detail = entry_name;
@@ -119,29 +127,31 @@ void sceUtilitySavedataInitStart(Implementation& implementation, psprecomp::Stat
             state, state.gpr[4], 1484U))
       std::memcpy(&focus, complete + 1480U, sizeof(focus));
     if (!dialog.items.empty()) {
-      if (focus == 2U || focus == 6U || focus == 8U)
+      if (focus == 2U)
         dialog.selected_item = dialog.items.size() - 1U;
       if (focus == 3U || focus == 4U) {
         std::error_code newest_error;
-        std::filesystem::file_time_type chosen{};
+        std::optional<std::filesystem::file_time_type> chosen;
         for (std::size_t index = 0; index < dialog.items.size(); ++index) {
+          if (dialog.items[index].empty) continue;
           const auto directory = save_root /
               (std::string(game_name) + implementation.savedata_names[index]);
           const auto time = std::filesystem::last_write_time(directory,
                                                              newest_error);
-          if (!newest_error && (index == 0U ||
-              (focus == 3U ? time > chosen : time < chosen))) {
+          if (!newest_error && (!chosen ||
+              (focus == 3U ? time > *chosen : time < *chosen))) {
             chosen = time;
             dialog.selected_item = index;
           }
           newest_error.clear();
         }
       }
-      if (focus == 7U || focus == 8U) {
+      if (focus >= 5U && focus <= 8U) {
+        const bool last = focus == 6U || focus == 8U;
+        const bool want_empty = focus == 7U || focus == 8U;
         for (std::size_t index = 0; index < dialog.items.size(); ++index) {
-          const auto candidate = focus == 7U ? index
-              : dialog.items.size() - 1U - index;
-          if (dialog.items[candidate].empty) {
+          const auto candidate = last ? dialog.items.size() - 1U - index : index;
+          if (dialog.items[candidate].empty == want_empty) {
             dialog.selected_item = candidate;
             break;
           }
