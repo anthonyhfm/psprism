@@ -16,6 +16,7 @@ namespace refract::host {
 
 #ifdef __3DS__
 namespace n3ds {
+struct RawVertexBatch;
 void set_azahar_hle_audio(bool enabled);
 }
 #endif
@@ -253,6 +254,9 @@ struct GeometryState {
   bool texture_color_double{};
   std::uint32_t texture_environment_color{};
   std::optional<GeometryTransform> position_transform{};
+#ifdef __3DS__
+  std::shared_ptr<const n3ds::RawVertexBatch> raw_vertices;
+#endif
 };
 
 constexpr std::uint8_t clear_color_write_mask(std::uint32_t clear_mode) {

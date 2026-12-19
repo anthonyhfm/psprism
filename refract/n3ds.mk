@@ -21,7 +21,12 @@ endif
 GUEST_SOURCES := $(wildcard $(SUPPORT)/steps_*.cpp)
 GUEST_OBJECTS := $(patsubst $(SUPPORT)/%.cpp,$(OBJDIR)/guest/%.o,$(GUEST_SOURCES))
 
-OBJECTS := $(addprefix $(OBJDIR)/,$(SOURCES:.cpp=.o))
+OBJECTS := $(addprefix $(OBJDIR)/,$(SOURCES:.cpp=.o)) $(OBJDIR)/equal.o
+
+# Optimize the rendering, audio mixing and ATRAC loops without enabling
+# fast math or increasing the size of the generated instruction helpers.
+$(OBJDIR)/refract/src/runtime.o $(OBJDIR)/refract/src/host/n3ds/geometry.o \
+$(OBJDIR)/refract/src/host/audio_engine.o $(OBJDIR)/$(AT3)/%.o: CXXFLAGS += -O3 -fno-math-errno
 
 $(OUT): $(OBJECTS) $(GUEST_OBJECTS) $(GUEST) $(NAME_ASM) $(OBJDIR)/shader.o
 	"$(CROSS)g++" $(ARCH) -specs=3dsx.specs -Wl,--wrap=pthread_create $^ -L"$(CTRU)/lib" $(MEDIA_LIBS) -lcitro3d -lctru -lm -o "$@"
@@ -42,6 +47,10 @@ verify-guest: $(GUEST_OBJECTS)
 $(OBJDIR)/geometry.shbin: refract/src/host/n3ds/geometry.v.pica
 	@mkdir -p "$(dir $@)"
 	"$(DEVKITPRO)/tools/bin/picasso" -o "$@" "$<"
+
+$(OBJDIR)/equal.o: refract/src/host/n3ds/equal.S
+	@mkdir -p "$(dir $@)"
+	"$(CROSS)gcc" $(ARCH) -c "$<" -o "$@"
 
 $(OBJDIR)/shader.o: $(OBJDIR)/geometry.shbin refract/src/host/n3ds/shader.S
 	"$(CROSS)gcc" $(ARCH) -DPSPRISM_SHADER='"$<"' -c refract/src/host/n3ds/shader.S -o "$@"

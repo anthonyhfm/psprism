@@ -16,6 +16,7 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
     auto& graphics = implementation.graphics;
     implementation.ge_backend->begin_frame();
     std::array<std::uint32_t, 256> commands{};
+    const bool log_commands = implementation.verbose && submission < 8U;
     auto* queued_list = implementation.ge_scheduler.find(list_id);
     if (queued_list == nullptr) {
       implementation.ge_backend->end_frame();
@@ -43,6 +44,31 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
     // CALLed display-list fragments count toward this guard as well. Large
     // games can legitimately execute well beyond 64K words before END.
     constexpr std::uint32_t max_ge_command_words = 1U << 20U;
+#ifdef __3DS__
+    const bool profiling_ge = ge::probe::active();
+    graphics.texture_cache.begin_source_epoch();
+    // Consecutive PRIMs cannot change matrices, textures, uniforms or targets.
+    // Keep ownership here until a boundary, so the renderer only sees complete
+    // immutable packets. Stalls, end-of-list and invalid commands flush too.
+    std::shared_ptr<host::n3ds::RawVertexBatch> strip;
+    std::uint32_t strip_address{};
+    const std::uint8_t* strip_source{};
+    ge::DrawPacket strip_packet;
+    const auto flush_strip = [&] {
+      if (strip) {
+        const auto start = implementation.vertex_profile.enabled
+                               ? svcGetSystemTick() : 0;
+        const auto bytes = strip->source_count * strip->stride;
+        strip->bytes.assign(strip_source, strip_source + bytes);
+        if (start)
+          implementation.vertex_profile.raw(0, svcGetSystemTick() - start);
+        implementation.ge_backend->submit(std::move(strip_packet));
+        strip.reset();
+      }
+    };
+    {
+    ge::probe::Scope ge_commands(ge::probe::commands, profiling_ge);
+#endif
     for (; words < max_ge_command_words; ++words) {
       if (stall_address != 0U &&
           psprecomp::canonical_address(program_counter) ==
@@ -50,18 +76,47 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
         stalled = true;
         break;
       }
+#ifdef __3DS__
+      const auto decode_start = profiling_ge ? ge::probe::sample_fetch() : 0;
+#endif
       const auto* pointer =
           psprecomp::mapped_address(state, program_counter, 4U);
       if (pointer == nullptr) break;
       std::uint32_t instruction{};
       std::memcpy(&instruction, pointer, sizeof(instruction));
-      const auto decoded = ge::Interpreter::accept(
-          graphics, static_cast<std::uint32_t>(list_id), program_counter,
-          instruction);
-      const auto command = decoded.opcode;
-      const auto argument = decoded.argument;
+      ge::Interpreter::record(graphics, static_cast<std::uint32_t>(list_id),
+                              program_counter, instruction);
+      const auto command = ge::opcode(instruction);
+      const auto argument = ge::argument(instruction);
+#ifdef __3DS__
+      ge::probe::finish_fetch(decode_start);
+#endif
       const auto next = program_counter + 4U;
-      ++commands[command];
+      if (log_commands)
+        ++commands[command];
+#ifdef __3DS__
+      if (strip && command != 0x04U)
+        flush_strip();
+      if ((command == 0xff || command == 0x2b ||
+           (command >= 0x3b && command <= 0x41 && (command & 1))) &&
+          !graphics.trace.enabled() && !log_commands) {
+        auto limit = std::min<std::uint32_t>(32U, max_ge_command_words - words);
+        if (stall_address)
+          limit = std::min(limit, psprecomp::canonical_address(
+                                      stall_address - program_counter) / 4U);
+        if (const auto* window =
+                psprecomp::mapped_address(state, program_counter, 4U * limit)) {
+          if (const auto count =
+                  ge::Interpreter::data_run(graphics, command, window, limit)) {
+            if (profiling_ge)
+              ge::probe::words += count - 1;
+            words += count - 1;
+            program_counter += count * 4U;
+            continue;
+          }
+        }
+      }
+#endif
       const auto relative_address = [&](std::uint32_t value) {
         const auto base = (graphics.commands[0x10U] & 0x000f0000U) << 8U;
         return (graphics.offset_address + (base | value)) & 0x0fffffffU;
@@ -114,17 +169,44 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
             requested_blocks * 32U, graphics.clut.size());
         if (const auto* source =
                 psprecomp::mapped_address(state, clut_address, clut_bytes)) {
-          if (!std::equal(source, source + clut_bytes,
-                          graphics.clut.begin())) {
+          if (!ge::same_bytes(source, graphics.clut.data(), clut_bytes)) {
             std::copy_n(source, clut_bytes, graphics.clut.begin());
             ++graphics.texture_generation;
             texture_cache.clear();
           }
         }
       } else if (command == 0x04U) {
+#ifdef __3DS__
+        ge::probe::Scope primitive_time(ge::probe::prim, profiling_ge);
+#endif
         const auto primitive_type = (argument >> 16U) & 7U;
         const auto vertex_count = argument & 0xffffU;
         const auto vertex_type = graphics.commands[0x12U] & 0x00ffffffU;
+#ifdef __3DS__
+        if (profiling_ge)
+          ge::probe::format(vertex_type, (graphics.commands[0x17U] & 1U) |
+                            ((graphics.commands[0xc0U] & 3U) << 1U) |
+                            (primitive_type << 3U), vertex_count);
+        if (strip) {
+          if (primitive_type == 4 && vertex_count >= 3) {
+            const auto bytes = vertex_count * strip->stride;
+            const auto span = (strip->source_count + vertex_count) * strip->stride;
+            const auto start = implementation.vertex_profile.enabled
+                                   ? svcGetSystemTick() : 0;
+            if (psprecomp::mapped_address(state, strip_address, span) &&
+                strip->append_strip(vertex_count)) {
+              if (start)
+                implementation.vertex_profile.raw(
+                    vertex_count, svcGetSystemTick() - start);
+              ++primitives;
+              graphics.vertex_address += bytes;
+              program_counter = next;
+              continue;
+            }
+          }
+          flush_strip();
+        }
+#endif
         if (implementation.verbose && submission < 2U &&
             primitives < 32U) {
           std::fprintf(
@@ -230,7 +312,7 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
           if (indices_valid) {
             if (const auto* source = psprecomp::mapped_address(
                     state, graphics.vertex_address, vertex_byte_count)) {
-              std::vector<host::GeometryVertex> vertices(vertex_count);
+              std::vector<host::GeometryVertex> vertices;
               const auto maximum_mip =
                   (graphics.commands[0xc2U] >> 16U) & 7U;
               const auto mip_mode = graphics.commands[0xc8U] & 3U;
@@ -272,14 +354,34 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                   ((graphics.commands[0x58U] & 0xffU) << 24U);
               const auto through = (vertex_type & (1U << 23U)) != 0;
 #ifdef __3DS__
+              const auto raw_start = implementation.vertex_profile.enabled
+                                         ? svcGetSystemTick() : 0;
+              const auto raw = implementation.use_pica_vertices
+                                   ? raw_n3ds_vertices(graphics, layout, vertex_type,
+                                                       primitive_type, vertex_indices, source, true)
+                                   : nullptr;
+              if (raw_start && raw)
+                implementation.vertex_profile.raw(vertex_count,
+                                                   svcGetSystemTick() - raw_start);
+              // Packed vertices are always in model space, even for short
+              // strips. Only the decoded path can already contain clip space.
               const bool gpu_positions =
-                  primitive_type >= 3 && primitive_type <= 5 &&
-                  vertex_count >= 12 &&
-                  (through || (graphics.commands[0x17U] & 1U) == 0U);
+                  raw || (primitive_type >= 3 && primitive_type <= 5 &&
+                          vertex_count >= 12 &&
+                          (through || (graphics.commands[0x17U] & 1U) == 0U));
 #else
               constexpr bool gpu_positions = false;
 #endif
+#ifdef __3DS__
+              if (!raw) {
+                VertexProfile::Batch measured(implementation.vertex_profile,
+                                              vertex_count);
+#endif
+              vertices.resize(vertex_count);
               for (std::uint32_t index = 0; index < vertex_count; ++index) {
+#ifdef __3DS__
+                VertexProfile::Vertex measured_vertex(implementation.vertex_profile);
+#endif
                 const auto* input =
                     source + vertex_indices[index] * layout.stride;
                 const auto* position = input + layout.position_offset;
@@ -323,6 +425,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                 } else if (layout.position_type == 3U) {
                   std::memcpy(decoded, position, sizeof(decoded));
                 }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::decode);
+#endif
                 std::array<float, 12> skin_matrix{};
                 if (!through && layout.weight_type != 0U) {
                   const auto* weights = input + layout.weight_offset;
@@ -351,6 +456,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                   transform43(skin_matrix, decoded, skinned);
                   std::copy(std::begin(skinned), std::end(skinned), decoded);
                 }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::skinning);
+#endif
                 auto& output = vertices[index];
                 float world_position[3]{};
                 if (gpu_positions) {
@@ -414,6 +522,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                         host::normalized_viewport_depth(screen_z) * clip_w;
                   }
                 }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::position);
+#endif
                 float model_normal[3]{0.0F, 0.0F, 1.0F};
                 float world_normal[3]{0.0F, 0.0F, 1.0F};
                 const auto texgen = graphics.commands[0xc0U] & 3U;
@@ -441,6 +552,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                   } else {
                     std::memcpy(model_normal, normal, sizeof(model_normal));
                   }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::decode);
+#endif
                   if (layout.weight_type != 0U) {
                     float skinned_normal[3]{};
                     transform_normal43(skin_matrix, model_normal,
@@ -448,6 +562,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                     std::copy(std::begin(skinned_normal),
                               std::end(skinned_normal), model_normal);
                   }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::skinning);
+#endif
                   if ((graphics.commands[0x51U] & 1U) != 0) {
                     for (auto& component : model_normal)
                       component = -component;
@@ -456,6 +573,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                                      world_normal);
                   normalize3(world_normal);
                 }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::lighting);
+#endif
                 std::uint32_t color = material_color;
                 if (layout.color_type == 7U) {
                   std::memcpy(&color, input + layout.color_offset,
@@ -487,6 +607,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                     static_cast<float>((color >> 16U) & 0xffU) / 255.0F;
                 output.color[3] =
                     static_cast<float>((color >> 24U) & 0xffU) / 255.0F;
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::decode);
+#endif
                 if (!through && (graphics.commands[0x17U] & 1U) != 0) {
                   const auto channel = [](std::uint32_t packed,
                                           std::size_t component) {
@@ -577,6 +700,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                     }
                   }
                 }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::lighting);
+#endif
                 if (texture.width != 0 && texture.height != 0) {
                   float u{};
                   float v{};
@@ -606,6 +732,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                       std::memcpy(&v, coordinates + 4U, sizeof(v));
                     }
                   }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::decode);
+#endif
                   const auto mapping_mode =
                       through ? 0U : graphics.commands[0xc0U] & 3U;
                   if (mapping_mode == 1U) {
@@ -677,7 +806,13 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                     output.texture[1] = v;
                   }
                 }
+#ifdef __3DS__
+                measured_vertex.mark(VertexPhase::uv);
+#endif
               }
+#ifdef __3DS__
+              }
+#endif
               host::GeometryState render_state;
               render_state.render_target_address =
                   0x04000000U |
@@ -710,6 +845,7 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
               render_state.texture_content_hash = texture.content_hash;
               render_state.through_coordinates = through;
 #ifdef __3DS__
+              render_state.raw_vertices = raw;
               if (gpu_positions)
                 render_state.position_transform =
                     ge_position_transform(graphics, render_target_width,
@@ -882,10 +1018,18 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
                 submitted_type = 3U;
                 render_state.cull_face = false;
               }
-              implementation.ge_backend->submit(
-                  {submitted_type, std::move(vertices),
-                   std::move(texture.pixels), texture.width, texture.height,
-                   render_state});
+              ge::DrawPacket packet{submitted_type, std::move(vertices),
+                                    std::move(texture.pixels), texture.width,
+                                    texture.height, std::move(render_state)};
+#ifdef __3DS__
+              if (raw && primitive_type == 4 && index_type == 0) {
+                strip = raw;
+                strip_address = graphics.vertex_address;
+                strip_source = source;
+                strip_packet = std::move(packet);
+              } else
+#endif
+                implementation.ge_backend->submit(std::move(packet));
               ++submitted_primitives;
             } else {
               ++invalid_vertices;
@@ -972,6 +1116,9 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
         // A GE block transfer can modify a texture without changing any
         // texture-state command, so cached decodes are no longer valid.
         texture_cache.clear();
+#ifdef __3DS__
+        graphics.texture_cache.begin_source_epoch();
+#endif
         ++graphics.texture_generation;
         const auto source_address =
             (graphics.commands[0xb2U] & 0x00fffff0U) |
@@ -1014,7 +1161,11 @@ void execute_ge_list(Implementation& implementation, psprecomp::State& state,
       }
       program_counter = next;
     }
-    if (implementation.verbose && submission < 8U) {
+#ifdef __3DS__
+    flush_strip();
+    }
+#endif
+    if (log_commands) {
       std::fprintf(stderr,
                    "[psprism:ge] list=%u address=%08x stall=%08x words=%u "
                    "prims=%u submitted=%u invalid=%u/%u/%u target=%08x "

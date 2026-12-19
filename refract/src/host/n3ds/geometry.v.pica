@@ -1,28 +1,234 @@
-; Transform GE positions, depth and texture coordinates on PICA200.
+; PSP viewport conversion and optional PSP packed-vertex processing.
 
 .fvec clip_x, clip_y, clip_z, clip_w, texture_scale
-.bool clamp_depth
-.constf k(0, 0, 0, 0)
+.fvec raw_scale, raw_uv, color_divisor, color_period, color_reciprocal
+.fvec color_factor, color_material, mat_ambient, mat_diffuse, model_ambient, emission
+.fvec bone_x[8], bone_y[8], bone_z[8]
+.fvec world_x, world_y, world_z
+.fvec tex_u, tex_v, tex_q
+.fvec light_position[4], light_attenuation[4], light_ambient[4], light_diffuse[4]
+.ivec bone_loop, light_loop
+.bool clamp_depth, raw_vertex, packed_color, signed_uv, signed_weights
+.bool skin, lighting, lights
+.bool project_uv, shade_uv, from_uv, from_normal, unit_normal
+.bool normal_needed, world_needed
+.constf k(0, 1, 255, 65536)
+.constf normalize(0.003921568627451, 0, 0, 0)
 .out position_out position
 .out color_out color
 .out texture_out texcoord0
 .out texture_q texcoord0w
 
 .proc main
-    dp4 position_out.x, clip_x, v0
-    dp4 position_out.y, clip_y, v0
-    dp4 r0.z, clip_z, v0
-    dp4 r0.w, clip_w, v0
-    ifu clamp_depth
-        min r1.x, k.xxxx, r0.wwww
-        max r1.y, k.xxxx, r0.wwww
-        min r0.z, r0.zzzz, r1.yyyy
-        max r0.z, r0.zzzz, r1.xxxx
-        add r0.z, r0.zzzz, -r0.wwww
+    ifu raw_vertex
+        mul r0.xyz, raw_scale.xxxx, v0
+        mov r0.w, k.yyyy
+        mul r3.xyz, raw_scale.yyyy, v3
+        ifu skin
+            call skin_vertex
+        .end
+
+        mov r1, v1
+        ifu packed_color
+            call unpack_color
+        .end
+        mul r1, normalize.xxxx, r1
+        ifu normal_needed
+            mov r4.x, k.xxxx
+            cmp color_material.wwww, gt, gt, r4.xxxx
+            ifc cmp.x
+                mul r3.xyz, color_material.zzzz, r3
+            .else
+                mov r3.xyz, k.xxyx
+            .end
+        .end
+        mov r2.xy, v2
+        ifu signed_uv
+            slt r4.xy, r2, k.xxxx
+            mad r2.xy, r4, k.wwww, r2
+        .end
+        mul r2.xy, raw_scale.wwww, r2
+        ifu project_uv
+            call project_texture
+        .else
+            mov r4.xy, raw_uv.zwzw
+            mad r2.xy, r2, raw_uv, r4
+            mov r2.z, k.yyyy
+        .end
+        ifu world_needed
+            call world_normal
+        .end
+        ifu shade_uv
+            mov r3.w, k.yyyy
+            dp4 r2.x, tex_u, r3
+            dp4 r2.y, tex_v, r3
+        .end
+        ifu lighting
+            call light_vertex
+        .end
+    .else
+        mov r0, v0
+        mov r1, v1
+        mov r2.xyz, v2
     .end
-    mov position_out.zw, r0
-    mov color_out, v1
-    mul texture_out.xy, texture_scale, v2
-    mov texture_q, v2.zzzz
+
+    dp4 position_out.x, clip_x, r0
+    dp4 position_out.y, clip_y, r0
+    dp4 r4.z, clip_z, r0
+    dp4 r4.w, clip_w, r0
+    ifu clamp_depth
+        min r5.x, k.xxxx, r4.wwww
+        max r5.y, k.xxxx, r4.wwww
+        min r4.z, r4.zzzz, r5.yyyy
+        max r4.z, r4.zzzz, r5.xxxx
+        add r4.z, r4.zzzz, -r4.wwww
+    .end
+    mov position_out.zw, r4
+    mov color_out, r1
+    mul texture_out.xy, texture_scale, r2
+    mov texture_q, r2.zzzz
     end
+.end
+
+.proc skin_vertex
+    mov r8, v4
+    mov r9, v5
+    mov r10.xyz, k.xxxx
+    mov r11.xyz, k.xxxx
+    for bone_loop
+        mov r5.x, r8.xxxx
+        ifu signed_weights
+            slt r6.x, r5.xxxx, k.xxxx
+            mad r5.x, r6.xxxx, k.wwww, r5.xxxx
+        .end
+        mul r5.x, raw_scale.zzzz, r5.xxxx
+        dp4 r4.x, bone_x[aL], r0
+        dp4 r4.y, bone_y[aL], r0
+        dp4 r4.z, bone_z[aL], r0
+        mad r10.xyz, r4, r5.xxxx, r10
+        ifu normal_needed
+            dp3 r4.x, bone_x[aL], r3
+            dp3 r4.y, bone_y[aL], r3
+            dp3 r4.z, bone_z[aL], r3
+            mad r11.xyz, r4, r5.xxxx, r11
+        .end
+        mov r8, r8.yzwx
+        mov r8.w, r9.xxxx
+        mov r9, r9.yzwx
+    .end
+    mov r0.xyz, r10
+    mov r3.xyz, r11
+.end
+
+.proc unpack_color
+    slt r4.x, r1.xxxx, k.xxxx
+    mad r4.x, r4.xxxx, k.wwww, r1.xxxx
+    mul r4, color_divisor, r4.xxxx
+    flr r4, r4
+    mul r5, color_reciprocal, r4
+    flr r5, r5
+    mad r4, -r5, color_period, r4
+    mul r1, color_factor, r4
+    flr r1, r1
+    mov r4.x, k.xxxx
+    cmp color_divisor.wwww, eq, eq, r4.xxxx
+    ifc cmp.x
+        mov r1.w, k.zzzz
+    .end
+.end
+
+.proc project_texture
+    mov r4, r0
+    ifu from_uv
+        mov r4.xy, r2
+        mov r4.z, k.xxxx
+    .end
+    ifu from_normal
+        mov r4.xyz, r3
+        ifu unit_normal
+            dp3 r5.y, r4, r4
+            mov r6.x, k.xxxx
+            cmp r5.yyyy, gt, gt, r6.xxxx
+            ifc cmp.x
+                rsq r5.x, r5.yyyy
+                mul r4.xyz, r4, r5.xxxx
+            .end
+        .end
+    .end
+    dp4 r2.x, tex_u, r4
+    dp4 r2.y, tex_v, r4
+    dp4 r2.z, tex_q, r4
+.end
+
+.proc world_normal
+    mov r4.x, k.xxxx
+    cmp color_material.wwww, gt, gt, r4.xxxx
+    ifc cmp.x
+        dp3 r4.x, world_x, r3
+        dp3 r4.y, world_y, r3
+        dp3 r4.z, world_z, r3
+        dp3 r5.y, r4, r4
+        mov r6.x, k.xxxx
+        cmp r5.yyyy, gt, gt, r6.xxxx
+        ifc cmp.x
+            rsq r5.x, r5.yyyy
+            mul r4.xyz, r4, r5.xxxx
+        .end
+        mov r3.xyz, r4
+    .end
+.end
+
+.proc light_vertex
+    ; Components x/y select vertex ambient/diffuse material, z flips normals.
+    mov r4.x, k.xxxx
+    cmp color_material.xxxx, gt, gt, r4.xxxx
+    ifc cmp.x
+        mov r8, r1
+    .else
+        mov r8, mat_ambient
+    .end
+    cmp color_material.yyyy, gt, gt, r4.xxxx
+    ifc cmp.x
+        mov r9, r1
+    .else
+        mov r9, mat_diffuse
+    .end
+    mov r1, emission
+    mad r1, r8, model_ambient, r1
+    ifu lights
+        dp4 r10.x, world_x, r0
+        dp4 r10.y, world_y, r0
+        dp4 r10.z, world_z, r0
+        for light_loop
+            mov r11, light_position[aL]
+            mad r11.xyz, -r10, r11.wwww, r11
+            dp3 r12.x, r11, r11
+            mov r13.x, k.xxxx
+            cmp r12.xxxx, gt, gt, r13.xxxx
+            ifc cmp.x
+                rsq r13.x, r12.xxxx
+                mul r11.xyz, r11, r13.xxxx
+                rcp r12.y, r13.xxxx
+            .else
+                mov r12.y, k.xxxx
+            .end
+            mov r12.z, k.yyyy
+            dp3 r13.x, light_attenuation[aL].zyxw, r12
+            mov r14.x, k.xxxx
+            cmp r13.xxxx, gt, gt, r14.xxxx
+            ifc cmp.x
+                rcp r13.x, r13.xxxx
+                min r13.x, k.yyyy, r13.xxxx
+            .else
+                mov r13.x, k.xxxx
+            .end
+            dp3 r14.x, r3, r11
+            max r14.x, k.xxxx, r14.xxxx
+            mul r4.xyz, light_diffuse[aL], r9
+            mul r4.xyz, r4, r14.xxxx
+            mad r4.xyz, r8, light_ambient[aL], r4
+            mad r1.xyz, r4, r13.xxxx, r1
+            min r1.xyz, k.yyyy, r1
+        .end
+    .end
 .end

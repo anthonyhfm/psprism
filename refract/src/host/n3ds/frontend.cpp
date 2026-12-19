@@ -10,6 +10,10 @@
 #include <utility>
 
 namespace refract::host {
+namespace n3ds {
+void report_guest_imports();
+}
+
 namespace {
 std::atomic<bool> exiting{};
 std::mutex display_mutex;
@@ -18,6 +22,33 @@ bool frame_pending{};
 std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> cpu_snapshots;
 std::atomic<std::uint32_t> buttons{};
 std::atomic<std::uint32_t> analog{0x8080};
+
+void draw_frame() {
+  const bool rendered = n3ds::draw_geometry();
+  std::lock_guard lock(display_mutex);
+  if (!rendered && frame_pending) {
+    auto *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+    std::memcpy(top, frame.data(), frame.size());
+    GSPGPU_FlushDataCache(top, frame.size());
+    gfxScreenSwapBuffers(GFX_TOP, false);
+  }
+  frame_pending = false;
+}
+
+struct DisplayWorker {
+  LightEvent ready;
+  std::atomic<bool> stop{};
+
+  static void run(void *arg) {
+    auto &worker = *static_cast<DisplayWorker *>(arg);
+    for (;;) {
+      LightEvent_Wait(&worker.ready);
+      if (worker.stop.load())
+        break;
+      draw_frame();
+    }
+  }
+};
 
 std::mutex dialog_mutex;
 std::optional<DialogModel> dialog;
@@ -137,24 +168,30 @@ void set_verbose_logging(bool) {}
 void request_frontend_exit() { exiting.store(true); }
 
 void run_event_loop() {
+  // Only the display worker uses Citro3D while it is running. Homebrew
+  // loaders without access to the extra New 3DS core use the inline path.
+  DisplayWorker worker;
+  LightEvent_Init(&worker.ready, RESET_ONESHOT);
+  auto display =
+      threadCreate(DisplayWorker::run, &worker, 192 * 1024, 0x30, 2, false);
+  std::fprintf(stderr, "[psprism:display] renderer=%s\n",
+               display ? "core2" : "inline");
   while (!exiting.load() && aptMainLoop()) {
     scan_input();
+    n3ds::report_guest_imports();
     if ((hidKeysHeld() & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT))
       break;
-    if (n3ds::draw_geometry()) {
-      std::lock_guard lock(display_mutex);
-      frame_pending = false;
-    } else {
-      std::lock_guard lock(display_mutex);
-      if (frame_pending) {
-        frame_pending = false;
-        auto *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
-        std::memcpy(top, frame.data(), frame.size());
-        gfxFlushBuffers();
-        gfxScreenSwapBuffers(GFX_TOP, false);
-      }
-    }
+    if (display)
+      LightEvent_Signal(&worker.ready);
+    else
+      draw_frame();
     gspWaitForVBlank();
+  }
+  if (display) {
+    worker.stop.store(true);
+    LightEvent_Signal(&worker.ready);
+    threadJoin(display, UINT64_MAX);
+    threadFree(display);
   }
   n3ds::shutdown_geometry();
 }
@@ -164,6 +201,14 @@ void present_frame(const std::uint8_t *pixels, std::uint32_t stride,
                    std::uint32_t format, std::uint32_t address) {
   if (!pixels || format > 3 || !width || !height || stride < width)
     return;
+  // A completed GE frame already owns this flip. Only consume one matching
+  // flip, so video and subsequent CPU-only frames still use their pixels.
+  if (n3ds::consume_display_target(address, stride, format)) {
+    std::lock_guard lock(display_mutex);
+    cpu_snapshots.erase(address & 0x1fffffffU);
+    frame_pending = false;
+    return;
+  }
   constexpr unsigned screen_width = 400, screen_height = 240;
   constexpr unsigned image_height = 226, margin = 7;
   const unsigned pixel_size = format == 3 ? 4 : 2;

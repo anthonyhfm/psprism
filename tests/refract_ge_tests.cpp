@@ -6,6 +6,8 @@
 #include "ge/ge_command.hpp"
 #include "ge/ge_cache.hpp"
 #include "ge/ge_draw_packet.hpp"
+#include "ge/ge_interpreter.hpp"
+#include "ge/ge_n3ds_vertices.hpp"
 #include "ge/ge_scheduler.hpp"
 #include "ge/ge_state.hpp"
 #include "ge/ge_vertex_decoder.hpp"
@@ -151,6 +153,113 @@ void execute_command_list(
 
 int ge_component_tests() {
   {
+    refract::ge::State graphics;
+    // The limit can represent a stall or the remaining list budget.
+    std::array words{command(0x2b, 0x3f8000), command(0x2b, 0x400000),
+                     command(0x2b, 0x404000), command(0x0b, 0)};
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(words.data());
+    CHECK(refract::ge::Interpreter::data_run(graphics, 0x2b, bytes, 2) == 2);
+    CHECK(graphics.bone_matrix_index == 2);
+    CHECK(graphics.bone_matrices[0] == 1 && graphics.bone_matrices[1] == 2);
+    CHECK(graphics.commands[0x2b] == words[1]);
+    // Reusing an address must read changed bytes, stop at RET, and keep the
+    // last register write even after reaching the end of the matrix bank.
+    words[0] = command(0x2b, 0x408000);
+    graphics.bone_matrix_index = 95;
+    CHECK(refract::ge::Interpreter::data_run(graphics, 0x2b, bytes, 4) == 3);
+    CHECK(graphics.bone_matrix_index == 96 && graphics.bone_matrices[95] == 4);
+    CHECK(graphics.commands[0x2b] == words[2]);
+    words[0] = command(0xff, 5);
+    CHECK(refract::ge::Interpreter::data_run(graphics, 0xff, bytes, 4) == 1);
+    CHECK(graphics.commands[0xff] == words[0]);
+    CHECK(refract::ge::Interpreter::data_run(graphics, 0x0b, bytes, 4) == 0);
+  }
+  {
+    // Both strip parities must restart with the original winding. Inspect all
+    // non-degenerate triangles, including those spanning a bridge.
+    refract::host::n3ds::RawVertexBatch strips;
+    strips.stride = 1;
+    strips.bytes = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    CHECK(strips.append_strip(3));
+    CHECK(strips.append_strip(4));
+    CHECK(strips.append_strip(3));
+    CHECK(!strips.append_strip(2));
+    CHECK(!strips.append_strip(65536));
+    CHECK(strips.source_count == strips.bytes.size());
+    CHECK(strips.vertex_count == 15);
+    std::vector<std::uint8_t> staged(strips.vertex_count);
+    strips.stage(staged.data());
+    std::vector<std::uint8_t> triangles;
+    for (unsigned i = 2; i < strips.vertex_count; ++i) {
+      auto a = staged[i - 2], b = staged[i - 1], c = staged[i];
+      if (i & 1U)
+        std::swap(a, b);
+      if (a != b && b != c && a != c)
+        triangles.insert(triangles.end(), {a, b, c});
+    }
+    CHECK(triangles == std::vector<std::uint8_t>({0, 1, 2, 3, 4, 5, 5, 4, 6, 7, 8, 9}));
+    while (strips.strip_count < strips.strips.size())
+      CHECK(strips.append_strip(3));
+    CHECK(!strips.append_strip(3));
+  }
+  {
+    using refract::ge::texture_palette_bytes;
+    std::array<std::uint8_t, 1024> clut{};
+    CHECK(texture_palette_bytes(clut, 3, 0xff03).empty());
+    CHECK(texture_palette_bytes(clut, 4, 0xff03).size() == 64);
+    CHECK(texture_palette_bytes(clut, 5, 0xff03).size() == 1024);
+    const auto bank = texture_palette_bytes(clut, 4, 0x1fff02);
+    CHECK(bank.data() == clut.data() + 992 && bank.size() == 32);
+    const auto shifted = texture_palette_bytes(clut, 5, 0x11ff13);
+    CHECK(shifted.data() == clut.data() + 64 && shifted.size() == 64);
+  }
+  {
+    constexpr std::uint32_t lit_strip = 0x0007b9;
+    constexpr auto layout = refract::ge::VertexDecoder::layout(lit_strip);
+    refract::ge::State graphics;
+    graphics.commands[0x17] = 1;
+    graphics.commands[0x18] = 1;
+    graphics.bone_matrices[0] = 2.0F;
+    std::array<std::uint8_t, layout.stride * 2> data{};
+    data[layout.stride] = 42;
+    std::array<std::uint32_t, 12> indices{};
+    indices[0] = 1;
+    const auto raw = refract::ge::raw_n3ds_vertices(
+        graphics, layout, lit_strip | 0x800, 4, indices, data.data());
+    CHECK(raw && raw->weight_count == 1 && raw->light_count == 1);
+    CHECK(raw->bone_rows[0][0][0] == 2.0F);
+    CHECK(raw->packed_color && raw->attribute_count == 5);
+    CHECK(raw->stride == layout.stride && raw->bytes.front() == 42);
+    CHECK(raw->bytes[layout.stride] == 0);
+    graphics.commands[0x1e] = 1;
+    graphics.commands[0xc0] = 2;
+    graphics.commands[0x17] = 0;
+    graphics.commands[0x48] = 0x400000;
+    graphics.commands[0x49] = 0x3f8000;
+    graphics.commands[0xc1] = 2;
+    graphics.commands[0x69] = 0x40a000;
+    const auto shade = refract::ge::raw_n3ds_vertices(
+        graphics, layout, lit_strip | 0x800, 4, indices, data.data());
+    CHECK(shade && shade->needs_world_normal() && !shade->lighting);
+    CHECK(shade->texture_rows[0][0] == 1 && shade->texture_rows[0][3] == 1);
+    CHECK(shade->texture_rows[1][2] == 0.5F && shade->texture_rows[1][3] == 0.5F);
+    for (unsigned i = 0; i < 12; ++i)
+      graphics.texture_matrix[i] = static_cast<float>(i);
+    for (unsigned source = 0; source < 4; ++source) {
+      graphics.commands[0xc0] = 1 | (source << 8);
+      const auto projection = refract::ge::raw_n3ds_vertices(
+          graphics, layout, lit_strip | 0x800, 4, indices, data.data());
+      CHECK(projection && projection->projection_source == source);
+      CHECK(projection->needs_normal() == (source >= 2));
+      CHECK(!projection->needs_world_normal());
+      CHECK(projection->texture_rows[2][1] == 5 && projection->texture_rows[0][3] == 9);
+    }
+    graphics.commands[0xc0] = 3;
+    CHECK(!refract::ge::raw_n3ds_vertices(
+        graphics, layout, lit_strip | 0x800, 4, indices, data.data()));
+  }
+
+  {
     refract::ge::DecodedTextureCache textures;
     const refract::ge::TextureKey key{};
     refract::ge::DecodedTexture decoded;
@@ -166,6 +275,17 @@ int ge_component_tests() {
     ++palette[0];
     CHECK(!textures.find(key, texels, palette));
     textures.insert(key, decoded, texels, palette);
+    CHECK(textures.find(key, texels, palette));
+    textures.begin_source_epoch();
+    CHECK(textures.find(key, texels, palette));
+    ++palette[0];
+    CHECK(!textures.find(key, texels, palette));
+    --palette[0];
+    CHECK(textures.find(key, texels, palette));
+    ++texels[0];
+    textures.begin_source_epoch();
+    CHECK(!textures.find(key, texels, palette));
+    --texels[0];
     CHECK(textures.find(key, texels, palette));
     textures.clear();
     CHECK(!textures.find(key, texels, palette));

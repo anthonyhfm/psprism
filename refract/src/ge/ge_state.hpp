@@ -30,12 +30,43 @@ struct DecodedTexture {
 
 using TextureKey = std::array<std::uint32_t, 12>;
 
+#ifdef __3DS__
+extern "C" bool psprism_arm11_equal(const void*, const void*, std::size_t);
+#endif
+
+inline bool same_bytes(const std::uint8_t* a, const std::uint8_t* b, std::size_t size) {
+#ifdef __3DS__
+  return psprism_arm11_equal(a, b, size);
+#else
+  return !size || std::memcmp(a, b, size) == 0;
+#endif
+}
+
+// CLUT loads can be shorter than the full palette. Only indices reachable
+// from this texel format can invalidate an otherwise unchanged texture.
+inline std::span<const std::uint8_t> texture_palette_bytes(
+    const std::array<std::uint8_t, 1024>& clut, std::uint32_t format,
+    std::uint32_t mode) {
+  if (format < 4 || format > 7)
+    return {};
+  constexpr std::uint32_t max_texel[]{15, 255, 65535, 0xffffffffU};
+  const auto stride = (mode & 3U) == 3U ? 4U : 2U;
+  const auto limit = 1024U / stride - 1U;
+  const auto shift = (mode >> 2) & 31U;
+  const auto mask = (mode >> 8) & 255U;
+  const auto first = ((mode >> 16) << 4) & limit;
+  const auto last = first | ((max_texel[format - 4] >> shift) & mask);
+  return {clut.data() + first * stride, (last - first + 1U) * stride};
+}
+
 struct TextureKeyHash {
   std::size_t operator()(const TextureKey& key) const noexcept {
-    std::uint64_t hash = 0xcbf29ce484222325ULL;
+    // Keep the table hash native-sized on ARM11. Equality uses all 12 words.
+    std::size_t hash = sizeof(std::size_t) == 4 ? 0x811c9dc5U : 0xcbf29ce484222325ULL;
+    constexpr std::size_t prime = sizeof(std::size_t) == 4 ? 0x01000193U : 0x100000001b3ULL;
     for (const auto value : key) {
       hash ^= value;
-      hash *= 0x100000001b3ULL;
+      hash *= prime;
     }
     return static_cast<std::size_t>(hash);
   }
@@ -47,6 +78,7 @@ class DecodedTextureCache {
     std::vector<std::uint8_t> source;
     std::vector<std::uint8_t> palette;
     std::uint64_t last_used{};
+    std::uint64_t checked_in{};
 
     std::size_t cost() const {
       return texture.pixels->size() + source.size() + palette.size();
@@ -58,19 +90,27 @@ class DecodedTextureCache {
   std::unordered_map<TextureKey, Entry, TextureKeyHash> entries_;
   std::size_t bytes_{};
   std::uint64_t clock_{};
+  std::uint64_t source_epoch_{};
 
 public:
+  // Only the synchronous GE interpreter opts in. A LOADCLUT can change the
+  // active palette without modifying texture RAM. Revalidate the source at
+  // every list entry (including stall resumes) and after GE block transfers.
+  void begin_source_epoch() { ++source_epoch_; }
+
   const DecodedTexture* find(const TextureKey& key,
                              std::span<const std::uint8_t> source,
                              std::span<const std::uint8_t> palette) {
     auto entry = entries_.find(key);
     if (entry == entries_.end() ||
-        !std::equal(source.begin(), source.end(),
-                    entry->second.source.begin(), entry->second.source.end()) ||
-        !std::equal(palette.begin(), palette.end(),
-                    entry->second.palette.begin(), entry->second.palette.end()))
+        source.size() != entry->second.source.size() ||
+        ((!source_epoch_ || entry->second.checked_in != source_epoch_) &&
+         !same_bytes(source.data(), entry->second.source.data(), source.size())) ||
+        palette.size() != entry->second.palette.size() ||
+        !same_bytes(palette.data(), entry->second.palette.data(), palette.size()))
       return nullptr;
     entry->second.last_used = ++clock_;
+    entry->second.checked_in = source_epoch_;
     return &entry->second.texture;
   }
 
@@ -93,7 +133,7 @@ public:
       entries_.erase(oldest);
     }
     entries_.emplace(key, Entry{texture, {source.begin(), source.end()},
-                                {palette.begin(), palette.end()}, ++clock_});
+                                {palette.begin(), palette.end()}, ++clock_, source_epoch_});
     bytes_ += cost;
   }
 
@@ -101,6 +141,7 @@ public:
     entries_.clear();
     bytes_ = 0;
     clock_ = 0;
+    source_epoch_ = 0;
   }
 };
 

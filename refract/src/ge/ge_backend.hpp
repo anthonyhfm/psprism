@@ -27,7 +27,7 @@ public:
     host::submit_ge_primitive(
         packet.primitive_type, std::move(packet.vertices),
         std::move(packet.texture), packet.texture_width,
-        packet.texture_height, packet.state);
+        packet.texture_height, std::move(packet.state));
   }
 };
 

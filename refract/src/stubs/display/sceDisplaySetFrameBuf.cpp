@@ -14,6 +14,17 @@ void sceDisplaySetFrameBuf(Implementation& implementation, psprecomp::State& sta
   }
   if (pixels != nullptr) {
     const auto frame = implementation.displayed_frames++;
+#ifdef __3DS__
+    host::n3ds::frame_profile.frame(frame);
+    if (ge::probe::active()) {
+      std::lock_guard lock(implementation.graphics.mutex);
+      ge::probe::frame(frame, implementation.graphics.trace);
+    }
+    if (implementation.vertex_profile.enabled) {
+      std::lock_guard lock(implementation.graphics.mutex);
+      implementation.vertex_profile.frame(frame);
+    }
+#endif
     if (implementation.verbose && frame < 4U) {
       std::fprintf(stderr,
                    "[psprism:display] frame=%u address=%08x stride=%u "

@@ -8,6 +8,12 @@
 #include "ge/ge_scheduler.hpp"
 #include "ge/ge_state.hpp"
 #include "ge/ge_vertex_decoder.hpp"
+#ifdef __3DS__
+#include "ge/ge_vertex_profile.hpp"
+#include "ge/ge_n3ds_vertices.hpp"
+#include "ge/ge_list_probe.hpp"
+#include "host/n3ds/frame_profile.hpp"
+#endif
 #include "../third_party/at3_standalone/at3_decoders.h"
 #include "stubs/io/devctl_state.hpp"
 #include "stubs/io/io_state.hpp"
@@ -63,6 +69,50 @@ thread_local bool guest_execution_locked = false;
 // context so import-boundary scheduling cannot split an interrupt-protected
 // critical section.
 thread_local bool guest_interrupts_enabled = true;
+
+#ifdef __3DS__
+bool trace_guest_imports{};
+struct ImportProbe {
+  std::atomic<int> uid{};
+  std::atomic<const char*> name{};
+  std::atomic<bool> in_import{};
+  std::atomic<std::uint32_t> pc{}, ra{}, arg{};
+};
+std::array<ImportProbe, 64> import_probes;
+
+struct ScopedImportProbe {
+  ImportProbe* probe{};
+  bool prior_in_import{};
+  const char* prior_name{};
+  std::uint32_t prior_pc{}, prior_ra{}, prior_arg{};
+
+  ScopedImportProbe(const char* name, const psprecomp::State& cpu) {
+    if (!trace_guest_imports)
+      return;
+    probe = &import_probes[static_cast<unsigned>(current_thread_id) %
+                           import_probes.size()];
+    probe->uid = current_thread_id;
+    prior_in_import = probe->in_import.load(std::memory_order_relaxed);
+    prior_name = probe->name.exchange(name, std::memory_order_relaxed);
+    prior_pc = probe->pc.exchange(cpu.pc, std::memory_order_relaxed);
+    prior_ra = probe->ra.exchange(cpu.gpr[31], std::memory_order_relaxed);
+    prior_arg = probe->arg.exchange(cpu.gpr[4], std::memory_order_relaxed);
+    probe->in_import = true;
+  }
+
+  ~ScopedImportProbe() {
+    if (!probe)
+      return;
+    if (prior_in_import) {
+      probe->name = prior_name;
+      probe->pc = prior_pc;
+      probe->ra = prior_ra;
+      probe->arg = prior_arg;
+    }
+    probe->in_import = prior_in_import;
+  }
+};
+#endif
 
 std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
   return (value + alignment - 1U) & ~(alignment - 1U);
@@ -383,7 +433,8 @@ DecodedTexture decode_texture(
                            result.mipmap_level, swizzled,
                            palette ? commands[0xc5U] : 0U};
   const std::span source_bytes(source, source_size);
-  const std::span palette_bytes(clut.data(), palette ? clut.size() : 0U);
+  const auto palette_bytes =
+      ge::texture_palette_bytes(clut, result.format, commands[0xc5U]);
   if (cache) {
     if (const auto* cached = cache->find(key, source_bytes, palette_bytes))
       return *cached;
@@ -766,6 +817,10 @@ struct Runtime::Implementation {
   std::uint64_t start_monotonic_microseconds{};
   std::uint64_t start_unix_seconds{};
   ge::State graphics;
+#ifdef __3DS__
+  ge::VertexProfile vertex_profile;
+  bool use_pica_vertices{true};
+#endif
   std::unique_ptr<ge::RenderBackend> ge_backend =
       std::make_unique<ge::HostRenderBackend>();
   std::atomic<std::uint32_t> savedata_status{};
@@ -1281,9 +1336,15 @@ constexpr bool is_non_yielding_stub(std::string_view name) {
   return false;
 }
 
+#ifdef __3DS__
+#define TRACE_GUEST_IMPORT(name) ScopedImportProbe probe(#name, state)
+#else
+#define TRACE_GUEST_IMPORT(name) static_cast<void>(0)
+#endif
 #define PSPSDK_STUB(name)                                                  \
   void name(psprecomp::State& state) {                                     \
     auto& implementation = Runtime::instance().implementation();           \
+    TRACE_GUEST_IMPORT(name);                                              \
     ::refract::name(implementation, state);                                \
     if (implementation.exit_requested) {                                   \
       state.stop_reason = psprecomp::StopReason::returned;                  \
@@ -1293,6 +1354,7 @@ constexpr bool is_non_yielding_stub(std::string_view name) {
   }
 #include <refract/psp_sdk_stubs.inc>
 #undef PSPSDK_STUB
+#undef TRACE_GUEST_IMPORT
 } // namespace pspsdk
 
 
@@ -1368,6 +1430,16 @@ void Runtime::configure(std::uint8_t* memory, std::size_t size,
   const auto game_dir = configuration.disc_root.parent_path();
   host::n3ds::set_azahar_hle_audio(
       std::filesystem::is_regular_file(game_dir / "azahar-hle-audio"));
+  host::n3ds::frame_profile.enabled =
+      std::filesystem::is_regular_file(game_dir / "profile-frames");
+  if (std::filesystem::is_regular_file(game_dir / "profile-ge"))
+    ge::probe::start(game_dir);
+  implementation_->use_pica_vertices =
+      !std::filesystem::is_regular_file(game_dir / "cpu-vertices");
+  trace_guest_imports =
+      std::filesystem::is_regular_file(game_dir / "trace-imports");
+  if (std::filesystem::is_regular_file(game_dir / "profile-vertices"))
+    implementation_->vertex_profile.start();
 #endif
   std::filesystem::create_directories(configuration.writable_root);
   implementation_->configuration = std::move(configuration);
@@ -1464,5 +1536,39 @@ void Runtime::warn_unimplemented(psprecomp::State& state,
                  static_cast<int>(name.size()), name.data());
   }
 }
+
+#ifdef __3DS__
+namespace host::n3ds {
+void report_guest_imports() {
+  if (!trace_guest_imports)
+    return;
+  static auto last = svcGetSystemTick();
+  const auto now = svcGetSystemTick();
+  if (now - last < 5ULL * SYSCLOCK_ARM11)
+    return;
+  last = now;
+  auto& implementation = Runtime::instance().implementation();
+  std::fprintf(stderr, "[psprism:import-probe] frame=%lu lists=%lu",
+               static_cast<unsigned long>(implementation.displayed_frames.load()),
+               static_cast<unsigned long>(implementation.submitted_ge_lists.load()));
+  for (const auto& probe : import_probes)
+    if (const auto* name = probe.name.load(std::memory_order_relaxed))
+      std::fprintf(stderr, " %d:%s:%s:%08lx:%08lx:%08lx",
+                   probe.uid.load(), probe.in_import.load() ? "in" : "after",
+                   name, static_cast<unsigned long>(probe.pc.load()),
+                   static_cast<unsigned long>(probe.ra.load()),
+                   static_cast<unsigned long>(probe.arg.load()));
+  std::unique_lock objects(implementation.objects_mutex, std::try_to_lock);
+  if (objects.owns_lock())
+    for (const auto& [uid, sem] : implementation.semaphores) {
+      std::unique_lock lock(sem->mutex, std::try_to_lock);
+      if (lock.owns_lock() && !sem->waiting_tickets.empty())
+        std::fprintf(stderr, " sem=%d(count=%d,waiting=%u)", uid, sem->count,
+                     static_cast<unsigned>(sem->waiting_tickets.size()));
+    }
+  std::fputc('\n', stderr);
+}
+} // namespace host::n3ds
+#endif
 
 } // namespace refract
